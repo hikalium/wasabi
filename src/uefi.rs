@@ -1,6 +1,7 @@
 use crate::acpi::AcpiRsdpStruct;
 use crate::graphics::Bitmap;
 use crate::result::Result;
+use core::fmt;
 use core::mem::offset_of;
 use core::mem::size_of;
 use core::ptr::null_mut;
@@ -67,7 +68,7 @@ pub enum EfiMemoryType {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct EfiMemoryDescriptor {
     memory_type: EfiMemoryType,
     physical_start: u64,
@@ -84,6 +85,48 @@ impl EfiMemoryDescriptor {
     }
     pub fn physical_start(&self) -> u64 {
         self.physical_start
+    }
+}
+impl fmt::Debug for EfiMemoryDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EfiMemoryDescriptor")
+            .field(
+                "phys",
+                &format_args!(
+                    "[{:#014X}-{:#014X})",
+                    self.physical_start,
+                    self.physical_start + self.number_of_pages * 4096,
+                ),
+            )
+            .field("size", &format_args!("({:8} pages)", self.number_of_pages))
+            .field("attr", &format_args!("{:#X}", self.attribute))
+            .field("type", &format_args!("{:?}", self.memory_type))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod memory_descriptor_tests {
+    extern crate alloc;
+
+    use super::*;
+    use alloc::format;
+
+    #[test_case]
+    fn debug_format_shows_the_range_of_addresses() {
+        // One of the ranges that QEMU reports: 159 pages from 0x1000.
+        let desc = EfiMemoryDescriptor {
+            memory_type: EfiMemoryType::CONVENTIONAL_MEMORY,
+            physical_start: 0x1000,
+            virtual_start: 0,
+            number_of_pages: 159,
+            attribute: 0xf,
+        };
+        assert_eq!(
+            format!("{desc:?}"),
+            "EfiMemoryDescriptor { phys: [0x000000001000-0x0000000A0000), \
+             size: (     159 pages), attr: 0xF, type: CONVENTIONAL_MEMORY }"
+        );
     }
 }
 
