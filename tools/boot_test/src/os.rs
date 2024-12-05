@@ -1,12 +1,13 @@
-//! Runs the OS in QEMU and lets a test use it from the outside: write
-//! to its serial port, wait for what it prints there, and run the
-//! commands of the monitor of QEMU.
+//! Runs the OS in QEMU and lets a test use it from the outside: press
+//! the keys of its keyboard, write to its serial port, and wait for
+//! what it prints there.
 //!
 //! The OS is started with `cargo run`, the same way as by hand, so
 //! scripts/launch_qemu.sh decides how QEMU runs. That script connects
 //! the serial port of the OS to the standard input and output of
 //! QEMU, which this program holds. It also makes QEMU listen on a TCP
-//! port for the commands of its monitor.
+//! port for the commands of its monitor. `sendkey`, one of those
+//! commands, presses a key of the keyboard of QEMU.
 
 use std::io::Read;
 use std::io::Write;
@@ -43,6 +44,9 @@ const MONITOR_ADDR: &str = "127.0.0.1:2345";
 const MONITOR_PROMPT: &[u8] = b"(qemu) ";
 /// How long the monitor may take to run one command.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(5);
+/// QEMU holds a key down for 100 ms. The next key waits until the
+/// last one is up again.
+const KEY_INTERVAL: Duration = Duration::from_millis(150);
 /// Ctrl-A and then x in its standard input tells QEMU to quit.
 const QUIT_QEMU: &[u8] = b"\x01x";
 
@@ -201,6 +205,18 @@ impl Os {
         let reply = read_to_prompt(&mut monitor)?;
         let reply = reply.split_once('\n').map_or("", |(_, rest)| rest);
         Ok(reply.trim().to_string())
+    }
+    /// Presses one key of the keyboard of QEMU. `key` is the name
+    /// that the `sendkey` command has for it, such as "a", "ret" or
+    /// "ctrl-spc".
+    pub fn press_key(&self, key: &str) -> Result<()> {
+        // sendkey prints nothing unless it does not know the key.
+        let reply = self.monitor(&format!("sendkey {key}"))?;
+        if !reply.is_empty() {
+            return Err(format!("sendkey {key}: {reply}"));
+        }
+        sleep(KEY_INTERVAL);
+        Ok(())
     }
     /// Sends `text` to the serial port of the OS, byte by byte.
     pub fn send_to_serial(&mut self, text: &str) -> Result<()> {
