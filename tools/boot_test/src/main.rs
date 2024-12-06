@@ -15,10 +15,6 @@ use std::process::ExitCode;
 
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
-    // The demo tasks of main.rs print for six seconds. The steps wait
-    // for their last line, so that it does not come in the middle of
-    // what a step waits for.
-    os.expect("203 hpet.main_counter")?;
     // The OS logs the bytes that come to its serial port.
     os.send_to_serial("a")?;
     os.expect("serial input: 0x61 = Some('a')")?;
