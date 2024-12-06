@@ -72,6 +72,24 @@ impl Output {
     }
 }
 
+/// The name that the `sendkey` command of QEMU has for the key that
+/// types `c` on a US keyboard.
+fn key_name(c: char) -> Result<String> {
+    let name = match c {
+        'a'..='z' | '0'..='9' => return Ok(c.to_string()),
+        'A'..='Z' => return Ok(format!("shift-{}", c.to_ascii_lowercase())),
+        ' ' => "spc",
+        '\n' => "ret",
+        '-' => "minus",
+        '=' => "equal",
+        ',' => "comma",
+        '.' => "dot",
+        '/' => "slash",
+        _ => return Err(format!("no key is known for {c:?}")),
+    };
+    Ok(name.to_string())
+}
+
 /// Reads what the monitor prints up to its next prompt.
 fn read_to_prompt(monitor: &mut TcpStream) -> Result<String> {
     let mut reply = Vec::new();
@@ -218,6 +236,13 @@ impl Os {
         sleep(KEY_INTERVAL);
         Ok(())
     }
+    /// Types `text` on the keyboard of QEMU, key by key.
+    pub fn press_keys(&self, text: &str) -> Result<()> {
+        for c in text.chars() {
+            self.press_key(&key_name(c)?)?;
+        }
+        Ok(())
+    }
     /// Sends `text` to the serial port of the OS, byte by byte.
     pub fn send_to_serial(&mut self, text: &str) -> Result<()> {
         for b in text.bytes() {
@@ -254,5 +279,14 @@ mod tests {
         assert_eq!(output.find("WasabiOS", 0), Some(16));
         assert_eq!(output.find("WasabiOS", 16), Some(33));
         assert_eq!(output.find("WasabiOS", 33), None);
+    }
+    #[test]
+    fn keys_have_the_names_of_sendkey() {
+        assert_eq!(key_name('u'), Ok("u".to_string()));
+        assert_eq!(key_name('7'), Ok("7".to_string()));
+        assert_eq!(key_name('U'), Ok("shift-u".to_string()));
+        assert_eq!(key_name(' '), Ok("spc".to_string()));
+        assert_eq!(key_name('\n'), Ok("ret".to_string()));
+        assert!(key_name('あ').is_err());
     }
 }
