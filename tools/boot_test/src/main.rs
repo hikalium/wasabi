@@ -15,6 +15,10 @@ use std::process::ExitCode;
 
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
+    // The demo tasks of main.rs print for six seconds. The steps wait
+    // for their last line, so that it does not come in the middle of
+    // what a step waits for.
+    os.expect("203 hpet.main_counter")?;
     // The OS logs the bytes that come to its serial port.
     os.send_to_serial("a")?;
     os.expect("serial input: 0x61 = Some('a')")?;
@@ -22,9 +26,10 @@ fn run() -> Result<()> {
     // first byte of a report has the buttons: the left one is bit 0.
     os.monitor("mouse_button 1")?;
     os.expect("[1, 0, 0, 0, 0, 0, 0, 0]: (Some(1), ")?;
-    // The driver of the USB keyboard logs the keys that go down.
-    os.press_key("a")?;
-    os.expect("usb_keyboard: key down: 4 = Char('a')")?;
+    // The driver of the USB keyboard prints the chars of the keys that
+    // go down.
+    os.press_keys("wasabi")?;
+    os.expect("wasabi")?;
     Ok(())
 }
 
