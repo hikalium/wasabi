@@ -18,10 +18,10 @@ fn run() -> Result<()> {
     // The OS logs the bytes that come to its serial port.
     os.send_to_serial("a")?;
     os.expect("serial input: 0x61 = Some('a')")?;
-    // The driver of the USB keyboard prints the chars of the keys that
-    // go down. The Enter key ends the line.
-    os.press_keys("wasabi\nos")?;
-    os.expect("wasabi\nos")?;
+    // The console shows the chars of the keys as they come. The Enter
+    // key ends the line, and the console prints the line once more.
+    os.press_keys("wasabi\n")?;
+    os.expect("wasabi\nwasabi\n")?;
     Ok(())
 }
 
