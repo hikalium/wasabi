@@ -1,8 +1,11 @@
 extern crate alloc;
 
+use crate::error;
+use crate::hpet::global_timestamp;
 use crate::keyboard::KeyEvent;
 use crate::print;
 use crate::println;
+use crate::result::Result;
 use crate::warn;
 use alloc::string::String;
 use core::mem::swap;
@@ -52,13 +55,40 @@ impl Console {
                 }
             }
             KeyEvent::Enter => {
-                println!("\n{}", self.input_buf);
+                println!();
+                if let Err(e) = run_cmd(&self.input_buf) {
+                    error!("{e}: {}", self.input_buf)
+                }
                 let mut prev_cmd = String::new();
                 swap(&mut prev_cmd, &mut self.input_buf);
                 self.prev_cmd = Some(prev_cmd);
             }
             e => warn!("Unhandled input: {e:?}"),
         }
+    }
+}
+
+pub fn run_cmd(cmdline: &str) -> Result<()> {
+    match cmdline {
+        "time" => {
+            println!("{:?}", global_timestamp());
+            Ok(())
+        }
+        "" => Ok(()),
+        _ => Err("Unknown command"),
+    }
+}
+
+#[cfg(test)]
+mod run_cmd_tests {
+    use super::*;
+
+    #[test_case]
+    fn time_is_a_command_and_hoge_is_not() {
+        assert_eq!(run_cmd("time"), Ok(()));
+        assert_eq!(run_cmd("hoge"), Err("Unknown command"));
+        // An empty line is not an error.
+        assert_eq!(run_cmd(""), Ok(()));
     }
 }
 
