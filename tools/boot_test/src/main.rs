@@ -16,19 +16,21 @@ use std::process::ExitCode;
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
     // The chars that come to the serial port go to a console, which
-    // shows them. A terminal ends a line with CR, LF, or both, and the
-    // console takes each of them as one Enter key.
+    // runs each line as a command. A terminal ends a line with CR, LF,
+    // or both, and the console takes each of them as one Enter key.
     os.send_to_serial("cr\rlf\ncrlf\r\n")?;
-    os.expect("cr\ncr\nlf\nlf\ncrlf\ncrlf\n")?;
+    os.expect("Unknown command: cr\n")?;
+    os.expect("Unknown command: lf\n")?;
+    os.expect("Unknown command: crlf\n")?;
     // The console shows the chars of the keys as they come. The
     // Backspace key takes the last char back. The Enter key ends the
-    // line, and the console prints the line once more.
+    // line, and the console runs it as a command.
     os.press_keys("wasabix\x08\n")?;
-    os.expect("\nwasabi\n")?;
+    os.expect("Unknown command: wasabi\n")?;
     // The Up key brings the last line back.
     os.press_key("up")?;
     os.press_key("ret")?;
-    os.expect("wasabi\nwasabi\n")?;
+    os.expect("Unknown command: wasabi\n")?;
     Ok(())
 }
 
