@@ -8,6 +8,7 @@ use crate::println;
 use crate::result::Result;
 use crate::warn;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::mem::swap;
 
 #[derive(Default)]
@@ -69,13 +70,19 @@ impl Console {
 }
 
 pub fn run_cmd(cmdline: &str) -> Result<()> {
-    match cmdline {
-        "time" => {
-            println!("{:?}", global_timestamp());
-            Ok(())
+    let args = cmdline.trim();
+    let args: Vec<&str> = args.split(' ').collect();
+    if let Some(&cmd) = args.first() {
+        match cmd {
+            "time" => {
+                println!("{:?}", global_timestamp());
+                Ok(())
+            }
+            "" => Ok(()),
+            _ => Err("Unknown command"),
         }
-        "" => Ok(()),
-        _ => Err("Unknown command"),
+    } else {
+        Ok(())
     }
 }
 
@@ -89,6 +96,13 @@ mod run_cmd_tests {
         assert_eq!(run_cmd("hoge"), Err("Unknown command"));
         // An empty line is not an error.
         assert_eq!(run_cmd(""), Ok(()));
+    }
+
+    #[test_case]
+    fn first_word_of_the_line_is_the_command() {
+        assert_eq!(run_cmd("time hoge"), Ok(()));
+        assert_eq!(run_cmd(" time "), Ok(()));
+        assert_eq!(run_cmd("hoge time"), Err("Unknown command"));
     }
 }
 
