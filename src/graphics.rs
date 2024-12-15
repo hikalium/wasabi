@@ -199,6 +199,55 @@ pub fn draw_test_pattern<T: Bitmap>(buf: &mut T) {
     draw_str_fg(buf, left, h * colors.len() as i64 + 16, 0x00ff00, "ABCDEF");
 }
 
+pub fn draw_button<T: Bitmap>(
+    buf: &mut T,
+    left: i64,
+    top: i64,
+    w: i64,
+    h: i64,
+    fgc: u32,
+) -> Result<()> {
+    fill_rect(buf, fgc, left, top, w, h)?;
+    let right = left + w - 1;
+    let bottom = top + h - 1;
+    draw_line(buf, 0xffffff, left, top, right, top)?;
+    draw_line(buf, 0xffffff, left, top, left, bottom)?;
+    draw_line(buf, 0x000000, right, bottom, right, top)?;
+    draw_line(buf, 0x000000, right, bottom, left, bottom)?;
+    Ok(())
+}
+#[cfg(test)]
+mod button_tests {
+    use super::draw_button;
+    use super::fill_rect;
+    use super::Bitmap;
+    use crate::bitmap::BitmapBuffer;
+
+    const BG: u32 = 0x123456;
+    const FACE: u32 = 0xc6c6c6;
+
+    // A button of 6x4 pixels at (1, 1), on a background of BG.
+    fn new_button() -> BitmapBuffer {
+        let mut buf = BitmapBuffer::new(8, 8, 8);
+        fill_rect(&mut buf, BG, 0, 0, 8, 8).unwrap();
+        draw_button(&mut buf, 1, 1, 6, 4, FACE).unwrap();
+        buf
+    }
+
+    #[test_case]
+    fn button_has_white_edges_at_top_left_and_black_ones_at_bottom_right() {
+        let mut buf = new_button();
+        let mut at = |x, y| buf.pixel_at_mut(x, y).copied().unwrap();
+        assert_eq!(at(3, 1), 0xffffff);
+        assert_eq!(at(1, 2), 0xffffff);
+        assert_eq!(at(6, 3), 0x000000);
+        assert_eq!(at(3, 4), 0x000000);
+        assert_eq!(at(3, 2), FACE);
+        assert_eq!(at(0, 0), BG);
+        assert_eq!(at(7, 5), BG);
+    }
+}
+
 // Where the writer is within an ANSI escape sequence. Kept across
 // write_str calls, since fmt::write may hand over one sequence in
 // several pieces.
