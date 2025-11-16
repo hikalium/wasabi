@@ -2,6 +2,7 @@ extern crate alloc;
 
 use crate::bits::extract_bits;
 use crate::bits::extract_bits_from_le_bytes;
+use crate::executor::spawn_global;
 use crate::info;
 use crate::print::get_global_vram_resolutions;
 use crate::print::hexdump_bytes;
@@ -242,6 +243,65 @@ impl UsbHidReportInputItem {
             v,
         )
     }
+}
+
+pub struct UsbTabletDriver;
+impl UsbDeviceDriver for UsbTabletDriver {
+    fn is_compatible(
+        &self,
+        _descriptors: &[UsbDescriptor],
+        device_descriptor: &UsbDeviceDescriptor,
+    ) -> bool {
+        device_descriptor.device_class == 0
+            && device_descriptor.device_subclass == 0
+            && device_descriptor.device_protocol == 0
+            && device_descriptor.vendor_id == 0x0627
+            && device_descriptor.product_id == 0x0001
+    }
+    fn start(
+        &self,
+        xhc: Rc<Controller>,
+        slot: u8,
+        mut ctrl_ep_ring: CommandRing,
+        descriptors: Vec<UsbDescriptor>,
+        device_descriptor: &UsbDeviceDescriptor,
+    ) {
+        let device_descriptor = *device_descriptor;
+        spawn_global(async move {
+            start_usb_tablet(
+                &xhc,
+                slot,
+                &mut ctrl_ep_ring,
+                &device_descriptor,
+                &descriptors,
+            )
+            .await
+        });
+    }
+}
+
+#[test_case]
+fn tablet_driver_takes_the_usb_tablet_of_qemu() {
+    // The usb-tablet device of QEMU has these IDs, and its class,
+    // subclass and protocol are all zero.
+    let tablet = UsbDeviceDescriptor {
+        vendor_id: 0x0627,
+        product_id: 0x0001,
+        ..Default::default()
+    };
+    assert!(UsbTabletDriver.is_compatible(&[], &tablet));
+    let other_product = UsbDeviceDescriptor {
+        product_id: 0x0002,
+        ..tablet
+    };
+    assert!(!UsbTabletDriver.is_compatible(&[], &other_product));
+    // A device that tells its class in the device descriptor (0x09 is
+    // a hub) is not a tablet.
+    let hub = UsbDeviceDescriptor {
+        device_class: 0x09,
+        ..tablet
+    };
+    assert!(!UsbTabletDriver.is_compatible(&[], &hub));
 }
 
 pub async fn start_usb_tablet(
