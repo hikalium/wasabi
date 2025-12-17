@@ -23,6 +23,10 @@ fn run() -> Result<()> {
     // line, and the console prints the line once more.
     os.press_keys("wasabix\x08\n")?;
     os.expect("\nwasabi\n")?;
+    // The Up key brings the last line back.
+    os.press_key("up")?;
+    os.press_key("ret")?;
+    os.expect("wasabi\nwasabi\n")?;
     Ok(())
 }
 
