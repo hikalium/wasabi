@@ -80,6 +80,7 @@ fn key_name(c: char) -> Result<String> {
         'A'..='Z' => return Ok(format!("shift-{}", c.to_ascii_lowercase())),
         ' ' => "spc",
         '\n' => "ret",
+        '\x08' => "backspace",
         '-' => "minus",
         '=' => "equal",
         ',' => "comma",
@@ -287,6 +288,7 @@ mod tests {
         assert_eq!(key_name('U'), Ok("shift-u".to_string()));
         assert_eq!(key_name(' '), Ok("spc".to_string()));
         assert_eq!(key_name('\n'), Ok("ret".to_string()));
+        assert_eq!(key_name('\x08'), Ok("backspace".to_string()));
         assert!(key_name('あ').is_err());
     }
 }
