@@ -5,9 +5,11 @@ use crate::print;
 use crate::println;
 use crate::warn;
 use alloc::string::String;
+use core::mem::swap;
 
 #[derive(Default)]
 pub struct Console {
+    prev_cmd: Option<String>,
     input_buf: String,
 }
 impl Console {
@@ -21,9 +23,17 @@ impl Console {
                 self.input_buf.push(c);
                 print!("{c}");
             }
+            KeyEvent::CursorUp => {
+                if let Some(prev_cmd) = self.prev_cmd.as_mut() {
+                    swap(prev_cmd, &mut self.input_buf);
+                    print!("\n{}", self.input_buf);
+                }
+            }
             KeyEvent::Enter => {
                 println!("\n{}", self.input_buf);
-                self.input_buf.clear();
+                let mut prev_cmd = String::new();
+                swap(&mut prev_cmd, &mut self.input_buf);
+                self.prev_cmd = Some(prev_cmd);
             }
             e => warn!("Unhandled input: {e:?}"),
         }
@@ -57,5 +67,21 @@ mod line_edit_tests {
         assert_eq!(con.input_buf, "xy");
         type_str(&mut con, "w");
         assert_eq!(con.input_buf, "xyw");
+    }
+
+    #[test_case]
+    fn cursor_up_recalls_the_last_command() {
+        let mut con = Console::default();
+        // There is no command to recall yet.
+        type_str(&mut con, "x");
+        con.handle_key_down(KeyEvent::CursorUp);
+        assert_eq!(con.input_buf, "x");
+        con.handle_key_down(KeyEvent::Enter);
+        type_str(&mut con, "y");
+        con.handle_key_down(KeyEvent::CursorUp);
+        assert_eq!(con.input_buf, "x");
+        // The line that was being typed is kept in its place.
+        con.handle_key_down(KeyEvent::CursorUp);
+        assert_eq!(con.input_buf, "y");
     }
 }
