@@ -20,6 +20,7 @@ fn run() -> Result<()> {
     // The local APIC of the first CPU is on, as its MSR tells.
     os.expect("LocalApic { apic_global_enable: true, is_bsp: true, ")?;
     // The xHCI driver reads the names of the devices on its ports.
+    os.expect("Some(\"QEMU USB NCM Network Device\")")?;
     os.expect("Some(\"QEMU USB Keyboard\")")?;
     os.expect("Some(\"QEMU USB Tablet\")")?;
     // The command shell takes a command from the USB keyboard...
