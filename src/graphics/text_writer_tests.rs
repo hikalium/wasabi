@@ -63,3 +63,10 @@ fn text_wraps_onto_a_cleared_line() {
     // A newline clears the line that it moves to as well.
     assert_eq!(write_on_two_lines("ABCD\n"), ((0, 16), [false, false]));
 }
+
+#[test_case]
+fn backspace_erases_the_char_before_the_cursor() {
+    assert_eq!(write_on_two_lines("A\x08"), ((0, 0), [false, false]));
+    // At the left edge there is no char to go back to.
+    assert_eq!(write_on_two_lines("\x08"), ((0, 0), [false, false]));
+}
