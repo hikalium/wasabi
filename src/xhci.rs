@@ -91,6 +91,20 @@ impl PciXhciDriver {
     fn setup_xhc_registers(bar0: &BarMem64) -> Result<XhcRegisters> {
         let cap_regs =
             unsafe { Mmio::from_raw(bar0.addr() as *mut CapabilityRegisters) };
+        if !cap_regs.as_ref().ac64_u64addr_capable() {
+            return Err(
+                "Only supports xHCI with AC64=1 (64bit address capable)",
+            );
+        }
+        if cap_regs.as_ref().context_size_64() {
+            // Note: QEMU has CSZ=0
+            return Err(
+                "Only supports xHCI with CSZ=0 (context data size is 32byte)",
+            );
+        }
+        if cap_regs.as_ref().config_info_capable() {
+            warn!("CIC=1 detected - maybe setting config info is needed")
+        }
         let op_regs = unsafe {
             Mmio::from_raw(bar0.addr().add(cap_regs.as_ref().caplength())
                 as *mut OperationalRegisters)
@@ -442,6 +456,49 @@ impl CapabilityRegisters {
     }
     pub fn dboff(&self) -> usize {
         self.dboff.read() as usize
+    }
+    fn ac64_u64addr_capable(&self) -> bool {
+        (self.hccparams1.read() & 1) != 0
+    }
+    fn context_size_64(&self) -> bool {
+        (self.hccparams1.read() & 0b100) != 0
+    }
+    fn config_info_capable(&self) -> bool {
+        (self.hccparams2.read() & 0b100000) != 0
+    }
+}
+
+#[cfg(test)]
+mod capability_registers_tests {
+    use super::*;
+
+    fn cap_regs(hccparams1: u32, hccparams2: u32) -> CapabilityRegisters {
+        CapabilityRegisters {
+            caplength: Volatile::new(0x20),
+            reserved: Volatile::new(0),
+            version: Volatile::new(0x0100),
+            hcsparams1: Volatile::new(0),
+            hcsparams2: Volatile::new(0),
+            hcsparams3: Volatile::new(0),
+            hccparams1: Volatile::new(hccparams1),
+            dboff: Volatile::new(0),
+            rtsoff: Volatile::new(0),
+            hccparams2: Volatile::new(hccparams2),
+        }
+    }
+
+    #[test_case]
+    fn capability_flags_come_from_hccparams() {
+        // [xhci_1_2] Table 5-13: AC64 is the bit 0, CSZ is the bit 2
+        let regs = cap_regs(0b001, 0);
+        assert!(regs.ac64_u64addr_capable());
+        assert!(!regs.context_size_64());
+        let regs = cap_regs(0b100, 0);
+        assert!(!regs.ac64_u64addr_capable());
+        assert!(regs.context_size_64());
+        // [xhci_1_2] Table 5-16: CIC is the bit 5
+        assert!(!regs.config_info_capable());
+        assert!(cap_regs(0, 1 << 5).config_info_capable());
     }
 }
 
