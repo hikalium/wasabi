@@ -74,7 +74,7 @@ pub struct UsbDeviceDescriptor {
 const _: () = assert!(size_of::<UsbDeviceDescriptor>() == 18);
 unsafe impl Sliceable for UsbDeviceDescriptor {}
 
-#[derive(Debug, Copy, Clone, Default)]
+#[derive(Copy, Clone, Default)]
 #[allow(unused)]
 #[repr(packed)]
 pub struct ConfigDescriptor {
@@ -96,6 +96,30 @@ impl ConfigDescriptor {
     }
     pub fn config_value(&self) -> u8 {
         self.config_value
+    }
+}
+impl fmt::Debug for ConfigDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ConfigDescriptor {{ config_value: {} }}",
+            self.config_value
+        )
+    }
+}
+
+#[cfg(test)]
+mod config_descriptor_tests {
+    use super::*;
+    use alloc::format;
+
+    #[test_case]
+    fn debug_shows_only_the_config_value() {
+        let desc = ConfigDescriptor {
+            config_value: 2,
+            ..Default::default()
+        };
+        assert_eq!(format!("{desc:?}"), "ConfigDescriptor { config_value: 2 }");
     }
 }
 unsafe impl Sliceable for ConfigDescriptor {}
