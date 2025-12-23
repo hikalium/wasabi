@@ -72,6 +72,10 @@ fn run() -> Result<()> {
     os.monitor("device_del /machine/peripheral-anon/device[1]")?;
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
+    // With no USB keyboard, QEMU sends the keys to its PS/2 keyboard.
+    os.monitor("device_del full_speed_keyboard")?;
+    os.press_keys("uname\n")?;
+    os.expect("WasabiOS 0.1.0")?;
     Ok(())
 }
 
