@@ -1677,6 +1677,7 @@ enum TrbType {
     DataStage = 3,
     StatusStage = 4,
     Link = 6,
+    NoOpTransfer = 8,
     EnableSlotCommand = 9,
     AddressDeviceCommand = 11,
     ConfigureEndpointCommand = 12,
@@ -1987,6 +1988,11 @@ impl From<StatusStageTrb> for GenericTrbEntry {
 }
 impl From<NormalTrb> for GenericTrbEntry {
     fn from(trb: NormalTrb) -> GenericTrbEntry {
+        unsafe { transmute(trb) }
+    }
+}
+impl From<NoOpTransferTrb> for GenericTrbEntry {
+    fn from(trb: NoOpTransferTrb) -> GenericTrbEntry {
         unsafe { transmute(trb) }
     }
 }
@@ -2627,6 +2633,25 @@ impl SetupStageTrb {
 
 #[derive(Copy, Clone)]
 #[repr(C, align(16))]
+pub struct NoOpTransferTrb {
+    buf: u64,
+    option: u32,
+    control: u32,
+}
+const _: () = assert!(size_of::<NoOpTransferTrb>() == 16);
+impl Default for NoOpTransferTrb {
+    fn default() -> Self {
+        Self {
+            buf: 0,
+            option: 0,
+            control: (TrbType::NoOpTransfer as u32) << 10
+                | GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_COMPLETION,
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+#[repr(C, align(16))]
 pub struct DataStageTrb {
     buf: u64,
     option: u32,
@@ -2706,6 +2731,16 @@ mod transfer_trb_tests {
             assert_eq!(trb.data(), buf.as_ptr() as u64);
             assert_eq!(trb.option.read(), 8);
         }
+    }
+    #[test_case]
+    fn no_op_trb_asks_for_an_event() {
+        let trb: GenericTrbEntry = NoOpTransferTrb::default().into();
+        // [xhci_1_2] 6.4.1.4 No Op TRB
+        assert_eq!(trb.trb_type(), TrbType::NoOpTransfer as u32);
+        assert_eq!(trb.data(), 0);
+        assert_eq!(trb.option.read(), 0);
+        let ioc = GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_COMPLETION;
+        assert_eq!(trb.control.read() & ioc, ioc);
     }
 }
 
