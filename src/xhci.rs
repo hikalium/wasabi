@@ -13,6 +13,7 @@ use crate::mmio::Mmio;
 use crate::mutex::Mutex;
 use crate::pci::BarMem64;
 use crate::pci::BusDeviceFunction;
+use crate::pci::ClassCode;
 use crate::pci::Pci;
 use crate::pci::VendorDeviceId;
 use crate::result::Result;
@@ -67,7 +68,7 @@ enum HostPortDriverState {
 
 pub struct PciXhciDriver {}
 impl PciXhciDriver {
-    pub fn supports(vp: VendorDeviceId) -> bool {
+    pub fn supports(pcicc: ClassCode, vdi: VendorDeviceId) -> bool {
         const VDI_LIST: [VendorDeviceId; 4] = [
             VendorDeviceId {
                 vendor: 0x1b36,
@@ -86,7 +87,15 @@ impl PciXhciDriver {
                 device: 0x4ded,
             },
         ];
-        VDI_LIST.contains(&vp)
+        const PCICC_LIST: [ClassCode; 1] = [
+            // [PCI Code and ID Assignment Spec 1.11] 1.13 Base Class 0Ch
+            ClassCode {
+                base_class: 0x0C,
+                sub_class: 0x03,
+                programming_interface: 0x30,
+            },
+        ];
+        VDI_LIST.contains(&vdi) || PCICC_LIST.contains(&pcicc)
     }
     fn setup_xhc_registers(bar0: &BarMem64) -> Result<XhcRegisters> {
         let cap_regs =
@@ -420,6 +429,32 @@ impl PciXhciDriver {
         let cmd = GenericTrbEntry::cmd_evaluate_context(&input_context, slot);
         xhc.send_command(cmd).await?.cmd_result_ok()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod supported_device_tests {
+    use super::*;
+
+    #[test_case]
+    fn xhc_of_any_vendor_is_supported_by_its_class_code() {
+        let unknown = VendorDeviceId {
+            vendor: 0xffff,
+            device: 0xffff,
+        };
+        let xhc = ClassCode {
+            base_class: 0x0C,
+            sub_class: 0x03,
+            programming_interface: 0x30,
+        };
+        // A USB host controller with another programming interface
+        let not_xhc = ClassCode {
+            programming_interface: 0x20,
+            ..xhc
+        };
+        assert!(PciXhciDriver::supports(xhc, unknown));
+        assert!(!PciXhciDriver::supports(not_xhc, unknown));
+        assert!(!PciXhciDriver::supports(ClassCode::default(), unknown));
     }
 }
 
