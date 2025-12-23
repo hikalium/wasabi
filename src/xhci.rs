@@ -641,7 +641,7 @@ impl From<u32> for EndpointState {
 }
 
 #[repr(C, align(32))]
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct EndpointContext {
     data: [Volatile<u32>; 2],
     tr_dequeue_ptr: Volatile<u64>,
@@ -650,6 +650,17 @@ pub struct EndpointContext {
     _reserved: [u32; 3],
 }
 const _: () = assert!(size_of::<EndpointContext>() == 0x20);
+impl Debug for EndpointContext {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "EPCtx {{ deq_ptr: {:#018X}, avg_trb_sz: {}, interval: {} }}",
+            self.tr_dequeue_ptr.read(),
+            self.average_trb_length.read(),
+            self.interval(),
+        )
+    }
+}
 impl EndpointContext {
     fn new() -> Self {
         unsafe { MaybeUninit::zeroed().assume_init() }
@@ -780,6 +791,10 @@ impl EndpointContext {
         d |= (interval as u32) << 16;
         self.data[0].write(d);
     }
+    fn interval(&self) -> u8 {
+        let d = self.data[0].read();
+        ((d >> 16) & 0xff) as u8
+    }
     pub fn ep_state(&self) -> EndpointState {
         EndpointState::from(extract_bits(self.data[0].read(), 0, 3))
     }
@@ -790,6 +805,7 @@ impl EndpointContext {
 #[cfg(test)]
 mod endpoint_context_tests {
     use super::*;
+    use alloc::format;
 
     #[test_case]
     fn control_endpoint_context_reads_back() {
@@ -821,6 +837,15 @@ mod endpoint_context_tests {
         assert_eq!(ep.max_packet_size(), 512);
         assert_eq!(ep.error_count(), 3);
         assert_eq!(ep.tr_dequeue_ptr(), 0x3001);
+    }
+    #[test_case]
+    fn debug_shows_dequeue_pointer_trb_length_and_interval() {
+        let ep =
+            EndpointContext::new_interrupt_in_endpoint(8, 0x2000, 6).unwrap();
+        assert_eq!(
+            format!("{ep:?}"),
+            "EPCtx { deq_ptr: 0x0000000000002001, avg_trb_sz: 1, interval: 6 }"
+        );
     }
 }
 
