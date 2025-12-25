@@ -1,42 +1,6 @@
-extern crate alloc;
-
 use super::*;
-use alloc::vec;
-use alloc::vec::Vec;
+use crate::bitmap::BitmapBuffer;
 use core::fmt::Write;
-
-// A bitmap in the heap, so that a test can read what was drawn.
-struct TestBitmap {
-    pixels: Vec<u32>,
-    width: i64,
-    height: i64,
-}
-impl TestBitmap {
-    fn new(width: i64, height: i64) -> Self {
-        Self {
-            pixels: vec![0; (width * height) as usize],
-            width,
-            height,
-        }
-    }
-}
-impl Bitmap for TestBitmap {
-    fn bytes_per_pixel(&self) -> i64 {
-        4
-    }
-    fn pixels_per_line(&self) -> i64 {
-        self.width
-    }
-    fn width(&self) -> i64 {
-        self.width
-    }
-    fn height(&self) -> i64 {
-        self.height
-    }
-    fn buf_mut(&mut self) -> *mut u8 {
-        self.pixels.as_mut_ptr() as *mut u8
-    }
-}
 
 // True if something is drawn on the given line of text.
 fn line_has_ink<T: Bitmap>(buf: &mut T, line: i64) -> bool {
@@ -47,7 +11,7 @@ fn line_has_ink<T: Bitmap>(buf: &mut T, line: i64) -> bool {
 // Writes `text` on a bitmap that has two lines of two chars. Returns
 // where the cursor is after that, and which of the lines have ink.
 fn write_on_two_lines(text: &str) -> ((i64, i64), [bool; 2]) {
-    let mut w = BitmapTextWriter::new(TestBitmap::new(16, 32));
+    let mut w = BitmapTextWriter::new(BitmapBuffer::new(16, 32, 16));
     write!(w, "{text}").unwrap();
     let has_ink = [0, 1].map(|line| line_has_ink(&mut w.buf, line));
     ((w.cursor_x, w.cursor_y), has_ink)
