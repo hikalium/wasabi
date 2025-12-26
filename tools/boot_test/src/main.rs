@@ -30,12 +30,12 @@ fn run() -> Result<()> {
     // Backspace key takes the last char back. The Enter key ends the
     // line, and the console runs it as a command.
     os.press_keys("wasabix\x08\n")?;
-    os.expect("Unknown command: わさbい\n")?;
+    os.expect("Unknown command: わさび\n")?;
     // The Up key brings the last line back. The console prints a
     // prompt when the command has finished.
     os.press_key("up")?;
     os.press_key("ret")?;
-    os.expect("Unknown command: わさbい\n> ")?;
+    os.expect("Unknown command: わさび\n> ")?;
     os.press_keys("uname\n")?;
     os.expect("Unknown command: うなめ\n")?;
     // The reboot command resets the machine, and the OS boots again.
