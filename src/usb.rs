@@ -134,7 +134,7 @@ impl<'a> Iterator for DescriptorIterator<'a> {
     }
 }
 
-#[derive(Debug, Copy, Clone, Default)]
+#[derive(Copy, Clone, Default)]
 #[allow(unused)]
 #[repr(packed)]
 pub struct InterfaceDescriptor {
@@ -150,6 +150,19 @@ pub struct InterfaceDescriptor {
 }
 const _: () = assert!(size_of::<InterfaceDescriptor>() == 9);
 unsafe impl Sliceable for InterfaceDescriptor {}
+impl fmt::Debug for InterfaceDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "IfaceDesc {{ num={}, alt={}, csp={:#04X}:{:#04X}:{:#04X} }}",
+            self.interface_number,
+            self.alt_setting,
+            self.interface_class,
+            self.interface_subclass,
+            self.interface_protocol
+        )
+    }
+}
 impl InterfaceDescriptor {
     pub fn triple(&self) -> (u8, u8, u8) {
         (
@@ -157,6 +170,32 @@ impl InterfaceDescriptor {
             self.interface_subclass,
             self.interface_protocol,
         )
+    }
+}
+#[cfg(test)]
+mod interface_descriptor_tests {
+    use super::*;
+    use alloc::format;
+
+    #[test_case]
+    fn interface_of_boot_keyboard() {
+        // What the USB keyboard of QEMU returns for its only interface
+        let desc = InterfaceDescriptor {
+            desc_length: 9,
+            desc_type: UsbDescriptorType::Interface as u8,
+            interface_number: 0,
+            alt_setting: 0,
+            num_of_endpoints: 1,
+            interface_class: 3,
+            interface_subclass: 1,
+            interface_protocol: 1,
+            interface_index: 0,
+        };
+        assert_eq!(desc.triple(), (3, 1, 1));
+        assert_eq!(
+            format!("{desc:?}"),
+            "IfaceDesc { num=0, alt=0, csp=0x03:0x01:0x01 }"
+        );
     }
 }
 
