@@ -554,10 +554,10 @@ impl ScratchpadBuffers {
             size_of::<*const u8>() * num_scratchpad_bufs,
         )
         .ok_or("Failed to calc list_byte_size")?;
-        let table = ALLOCATOR.alloc_with_options(
-            Layout::from_size_align(list_byte_size, page_size)
-                .map_err(|_| "could not allocate scratchpad buffer table")?,
-        );
+        let table = Layout::from_size_align(list_byte_size, page_size)
+            .or(Err("Invalid layout"))
+            .and_then(|layout| ALLOCATOR.alloc_with_options(layout))
+            .or(Err("could not allocate scratchpad buffer table"))?;
         let table = table as *mut *const u8;
         info!("allocated addr: {table:#p}");
         {
@@ -566,11 +566,13 @@ impl ScratchpadBuffers {
             };
             disable_cache_slice(table);
             for sb in table.iter_mut() {
-                let ptr = ALLOCATOR.alloc_with_options(
-                    Layout::from_size_align(page_size, page_size).map_err(
-                        |_| "could not allocated a scratchpad buffer",
-                    )?,
-                );
+                let ptr = ALLOCATOR
+                    .alloc_with_options(
+                        Layout::from_size_align(page_size, page_size).map_err(
+                            |_| "could not allocated a scratchpad buffer",
+                        )?,
+                    )
+                    .or(Err("Failed to alloc scratchpad buffer"))?;
                 let buf = unsafe { slice::from_raw_parts_mut(ptr, page_size) };
                 disable_cache_slice(buf);
                 buf.fill(0);
