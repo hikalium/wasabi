@@ -50,6 +50,8 @@ fn run() -> Result<()> {
     os.wait_for_boot()?;
     // The class code of the xHC is read from the PCI bus.
     os.expect("(ClassCode Base:0C, Sub:03, ProgInt:30)")?;
+    // The local APIC of the first CPU is on, as its MSR tells.
+    os.expect("LocalApic { apic_global_enable: true, is_bsp: true, ")?;
     // The xHCI driver reads the names of the devices on its ports.
     os.expect("Some(\"QEMU USB Keyboard\")")?;
     os.expect("Some(\"QEMU USB Tablet\")")?;
