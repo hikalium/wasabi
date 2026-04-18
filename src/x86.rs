@@ -594,7 +594,6 @@ pub fn read_cr2() -> u64 {
 #[no_mangle]
 extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
     if index == 32 {
-        info!("Timer!");
         return;
     }
     error!("Interrupt Info: {:?}", info);
