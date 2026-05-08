@@ -41,10 +41,14 @@ fn run() -> Result<()> {
     os.press_keys("\n")?;
     os.expect("Unknown command: あ")?;
     // A FullSpeed keyboard works too. The first keyboard is unplugged
-    // so that QEMU sends the keys to this one.
-    os.monitor("device_add usb-kbd,usb_version=1,id=full_speed_keyboard")?;
-    os.expect("updating max packet size to 8")?;
+    // so that QEMU sends the keys to this one, and this one takes the
+    // port of the first.
     os.monitor("device_del /machine/peripheral-anon/device[1]")?;
+    os.expect("Disconnected (slot ")?;
+    os.monitor(
+        "device_add usb-kbd,usb_version=1,port=1,id=full_speed_keyboard",
+    )?;
+    os.expect("updating max packet size to 8")?;
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
     // With no USB keyboard, QEMU sends the keys to its PS/2 keyboard.
