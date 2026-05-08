@@ -30,7 +30,7 @@ fi
   -device qemu-xhci \
   -device usb-kbd \
   -device usb-tablet \
-  -netdev user,id=usbnet0 \
+  -netdev user,id=usbnet0,hostfwd=tcp:127.0.0.1:2323-:23 \
   -device usb-ncm,netdev=usbnet0 \
   -object filter-dump,id=usbnet0_dump,netdev=usbnet0,file=log/usbnet0.pcap \
   -device isa-debug-exit,iobase=0xf4,iosize=0x01
