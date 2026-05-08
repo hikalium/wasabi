@@ -87,8 +87,13 @@ impl<T: Sized> Mutex<T> {
             created_at_line: Location::caller().line(),
         }
     }
+    /// Non-blocking lock attempt — returns `Err` immediately if another
+    /// holder has the lock. Use this from paths where it's safer to drop
+    /// output than to spin (e.g. inside `global_print`, where a lock
+    /// contended by the caller's own panic chain would otherwise spin
+    /// 10000 times and re-panic).
     #[track_caller]
-    fn try_lock(&self) -> Result<MutexGuard<T>> {
+    pub fn try_lock(&self) -> Result<MutexGuard<T>> {
         if self
             .is_taken
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -129,5 +134,19 @@ impl<T: Default> Default for Mutex<T> {
     #[track_caller]
     fn default() -> Self {
         Self::new(T::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_case]
+    fn try_lock_fails_at_once_while_the_lock_is_held() {
+        let mutex = Mutex::new(1);
+        let held = mutex.try_lock().unwrap();
+        assert!(mutex.try_lock().is_err());
+        drop(held);
+        assert_eq!(*mutex.try_lock().unwrap(), 1);
     }
 }
