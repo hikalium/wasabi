@@ -1704,6 +1704,7 @@ enum TrbType {
     EvaluateContextCommand = 13,
     ResetEndpointCommand = 14,
     StopEndpointCommand = 15,
+    SetTRDequeuePointerCommand = 16,
     ResetDeviceCommand = 17,
     NoOpCommand = 23,
     TransferEvent = 32,
@@ -1921,6 +1922,26 @@ impl GenericTrbEntry {
         trb.set_endpoint_id(dci);
         trb
     }
+    /// [xhci_1_2] 4.6.10 / 6.4.3.9 — used after Stop Endpoint to point the
+    /// controller's per-endpoint dequeue pointer at the start of a
+    /// freshly reset transfer ring. `new_deq_ptr` must be 16-byte
+    /// aligned; `cycle_state` is the producer cycle state we want the
+    /// controller to expect at that position.
+    pub fn cmd_set_tr_dequeue_pointer(
+        slot: u8,
+        dci: usize,
+        new_deq_ptr: u64,
+        cycle_state: bool,
+    ) -> Self {
+        let mut trb = Self::default();
+        trb.set_trb_type(TrbType::SetTRDequeuePointerCommand);
+        // Dword 0/1: New TR Dequeue Pointer (>>4-aligned), bit 0 = DCS.
+        let dcs_bit = if cycle_state { 1u64 } else { 0u64 };
+        trb.data.write((new_deq_ptr & !0xFu64) | dcs_bit);
+        trb.set_slot_id(slot);
+        trb.set_endpoint_id(dci);
+        trb
+    }
     pub fn cmd_reset_device(slot: u8) -> Self {
         let mut trb = Self::default();
         trb.set_trb_type(TrbType::ResetDeviceCommand);
@@ -1963,6 +1984,26 @@ pub struct TransferRing {
 impl TransferRing {
     pub fn ring_phys_addr(&self) -> u64 {
         self.ring.as_ref() as *const TrbRing as u64
+    }
+    pub fn cycle_state(&self) -> bool {
+        self.cycle_state_ours
+    }
+    /// Wipe the ring back to its post-`Default::default()` shape:
+    /// every slot zeroed, current_index back to 0, cycle bit reset,
+    /// Link TRB at the last slot reinstated. Intended to be paired
+    /// with the xHCI Stop Endpoint + Set TR Dequeue Pointer dance —
+    /// after the controller acknowledges Set TR Dequeue Pointer
+    /// pointing at this fresh ring, push() will operate cleanly
+    /// again.
+    pub fn reset(&mut self) {
+        let link_trb = GenericTrbEntry::trb_link(self.ring.as_ref());
+        let ring = unsafe { self.ring.get_unchecked_mut() };
+        for i in 0..TrbRing::NUM_TRB - 1 {
+            let _ = ring.write(i, GenericTrbEntry::default());
+        }
+        let _ = ring.write(TrbRing::NUM_TRB - 1, link_trb);
+        ring.current_index = 0;
+        self.cycle_state_ours = false;
     }
     pub fn push(&mut self, mut src: GenericTrbEntry) -> Result<u64> {
         // Calling get_unchecked_mut() here is safe
@@ -2652,5 +2693,45 @@ mod tests {
             Ok(())
         });
         assert_eq!(result, Ok(()));
+    }
+    #[test_case]
+    fn cmd_set_tr_dequeue_pointer_follows_the_layout_of_the_spec() {
+        // [xhci_1_2] 6.4.3.9: bits 63:4 of the first 8 bytes hold the
+        // New TR Dequeue Pointer, and bit 0 the Dequeue Cycle State.
+        let trb = GenericTrbEntry::cmd_set_tr_dequeue_pointer(
+            3,
+            5,
+            0x1234_5670,
+            true,
+        );
+        assert_eq!(trb.data(), 0x1234_5671);
+        assert_eq!(trb.slot_id(), 3);
+        assert_eq!(trb.endpoint_id(), 5);
+        assert_eq!(trb.trb_type(), TrbType::SetTRDequeuePointerCommand as u32);
+        let trb = GenericTrbEntry::cmd_set_tr_dequeue_pointer(
+            3,
+            5,
+            0x1234_5670,
+            false,
+        );
+        assert_eq!(trb.data(), 0x1234_5670);
+    }
+    // Push more TRBs than the ring has slots, so that the ring goes
+    // around once, and return where each TRB was put, as an offset from
+    // the start of the ring.
+    fn push_around_the_ring(ring: &mut TransferRing) -> Vec<u64> {
+        (0..TrbRing::NUM_TRB + 4)
+            .map(|_| {
+                let trb_addr = ring.push(GenericTrbEntry::default()).unwrap();
+                trb_addr - ring.ring_phys_addr()
+            })
+            .collect()
+    }
+    #[test_case]
+    fn transfer_ring_reset_makes_the_ring_as_good_as_new() {
+        let mut ring = TransferRing::default();
+        let offsets_of_a_new_ring = push_around_the_ring(&mut ring);
+        ring.reset();
+        assert_eq!(push_around_the_ring(&mut ring), offsets_of_a_new_ring);
     }
 }
