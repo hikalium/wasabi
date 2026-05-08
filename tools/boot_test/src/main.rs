@@ -76,10 +76,13 @@ fn run() -> Result<()> {
     // The adapter tells that the link is up, and its speed.
     os.expect_since_boot("NETWORK_CONNECTION: Connected")?;
     os.expect_since_boot("CONNECTION_SPEED_CHANGE: up = 1000000000 bps")?;
-    // The adapter sends a frame, and QEMU captures it on its network.
-    os.expect_since_boot("NCM: sent a test frame")?;
-    if !captured_frames_have(b"Hello from WasabiOS!")? {
-        return Err("the test frame is not in log/usbnet0.pcap".to_string());
+    // The adapter tells its addresses with an ARP packet, and QEMU
+    // captures it on its network. In the packet, the IP address of the
+    // sender, 10.0.2.15, follows its MAC address.
+    os.expect_since_boot("NCM: sent gratuitous ARP for 10.0.2.15")?;
+    let sender = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15];
+    if !captured_frames_have(&sender)? {
+        return Err("the ARP packet is not in log/usbnet0.pcap".to_string());
     }
     // The tablet tells the OS that its left button is pressed.
     os.press_keys("debug mouse on\n")?;
