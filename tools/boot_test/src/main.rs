@@ -27,10 +27,11 @@ fn run() -> Result<()> {
     // line, and the console runs it as a command.
     os.press_keys("wasabix\x08\n")?;
     os.expect("Unknown command: wasabi\n")?;
-    // The Up key brings the last line back.
+    // The Up key brings the last line back. The console prints a
+    // prompt when the command has finished.
     os.press_key("up")?;
     os.press_key("ret")?;
-    os.expect("Unknown command: wasabi\n")?;
+    os.expect("Unknown command: wasabi\n> ")?;
     // The reboot command resets the machine, and the OS boots again.
     // r is the short name of the command.
     os.press_keys("r\n")?;
