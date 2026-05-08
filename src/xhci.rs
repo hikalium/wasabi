@@ -856,6 +856,20 @@ impl EndpointContext {
         ep.average_trb_length.write(max_packet_size);
         Ok(ep)
     }
+    pub fn new_bulk_out_endpoint(
+        max_packet_size: u16,
+        tr_dequeue_ptr: u64,
+    ) -> Result<Self> {
+        let mut ep = Self::new();
+        ep.set_ep_type(EndpointType::BulkOut)?;
+        ep.set_dequeue_cycle_state(true)?;
+        ep.set_error_count(3)?;
+        ep.set_max_packet_size(max_packet_size)?;
+        ep.set_interval(10);
+        ep.set_ring_dequeue_pointer(tr_dequeue_ptr)?;
+        ep.average_trb_length.write(max_packet_size);
+        Ok(ep)
+    }
     fn set_ring_dequeue_pointer(&mut self, tr_dequeue_ptr: u64) -> Result<()> {
         self.tr_dequeue_ptr.write_bits(4, 60, tr_dequeue_ptr >> 4)
     }
@@ -979,6 +993,14 @@ mod endpoint_context_tests {
             format!("{ep:?}"),
             "EPCtx { deq_ptr: 0x0000000000002001, avg_trb_sz: 1, interval: 6 }"
         );
+    }
+    #[test_case]
+    fn bulk_out_endpoint_context_reads_back() {
+        let ep = EndpointContext::new_bulk_out_endpoint(1024, 0x4000).unwrap();
+        assert_eq!(ep.ep_type(), Ok(EndpointType::BulkOut));
+        assert_eq!(ep.max_packet_size(), 1024);
+        assert_eq!(ep.error_count(), 3);
+        assert_eq!(ep.tr_dequeue_ptr(), 0x4001);
     }
 }
 
@@ -2848,6 +2870,14 @@ impl NormalTrb {
                 | GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_SHORT_PACKET,
         }
     }
+    pub fn new_out(buf: &Pin<Box<[u8]>>) -> Self {
+        Self {
+            buf: buf.as_ptr() as u64,
+            option: buf.len() as u32,
+            control: (TrbType::Normal as u32) << 10
+                | GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_COMPLETION,
+        }
+    }
 }
 #[cfg(test)]
 mod transfer_trb_tests {
@@ -2890,6 +2920,19 @@ mod transfer_trb_tests {
         assert_eq!(trb.option.read(), 0);
         let ioc = GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_COMPLETION;
         assert_eq!(trb.control.read() & ioc, ioc);
+    }
+    #[test_case]
+    fn normal_trb_for_out_carries_buffer_and_length() {
+        let buf = Box::into_pin(vec![0u8; 8].into_boxed_slice());
+        let trb: GenericTrbEntry = NormalTrb::new_out(&buf).into();
+        assert_eq!(trb.trb_type(), TrbType::Normal as u32);
+        assert_eq!(trb.data(), buf.as_ptr() as u64);
+        assert_eq!(trb.option.read(), 8);
+        // The host sends all of the buffer, so there is no short packet
+        // to be told about
+        let ioc = GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_COMPLETION;
+        let isp = GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_SHORT_PACKET;
+        assert_eq!(trb.control.read() & (ioc | isp), ioc);
     }
 }
 
