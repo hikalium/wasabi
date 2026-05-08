@@ -1,11 +1,15 @@
 extern crate alloc;
 
+use crate::arp::ArpPacket;
+use crate::eth::EthernetAddr;
 use crate::executor::spawn_global;
 use crate::executor::with_timeout;
 use crate::info;
+use crate::ip::IpV4Addr;
 use crate::ncm;
 use crate::print::hexdump_bytes;
 use crate::result::Result;
+use crate::slice::Sliceable;
 use crate::usb;
 use crate::usb::descriptors_under_config;
 use crate::usb::descriptors_under_interface;
@@ -25,9 +29,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
 
+const OUR_IP: IpV4Addr = IpV4Addr::new([10, 10, 10, 83]);
+
 // Parse a 12-character upper-case hex MAC string from the device's
 // iMacAddress descriptor (CDC ECM 1.2 §5.4) into the 6 raw bytes.
-fn parse_mac_hex_str(s: &str) -> Result<[u8; 6]> {
+fn parse_mac_hex_str(s: &str) -> Result<EthernetAddr> {
     if s.len() != 12 {
         return Err("MAC: expected 12-char hex string");
     }
@@ -37,7 +43,7 @@ fn parse_mac_hex_str(s: &str) -> Result<[u8; 6]> {
         *byte =
             u8::from_str_radix(chunk, 16).map_err(|_| "MAC: bad hex digit")?;
     }
-    Ok(mac)
+    Ok(EthernetAddr::new(mac))
 }
 
 pub struct UsbNcmDriver;
@@ -189,18 +195,15 @@ impl UsbNcmDriver {
         slot: u8,
         mut ring: TransferRing,
         desc: EndpointDescriptor,
-        our_mac: [u8; 6],
+        our_mac: EthernetAddr,
     ) -> Result<()> {
-        // Send one broadcast frame with the local experimental EtherType
-        // 0x88B5 to check that the bulk-OUT path works.
-        let mut frame = vec![0xFFu8; 6];
-        frame.extend_from_slice(&our_mac);
-        frame.extend_from_slice(&[0x88, 0xB5]);
-        frame.extend_from_slice(b"Hello from WasabiOS!");
-        frame.resize(60, 0);
-        Self::send_datagram(&xhc, slot, &mut ring, &desc, &frame, 0).await?;
-        info!("NCM: sent a test frame");
-        // Keep this task alive forever so `ring`'s memory stays valid.
+        // Announce ourselves so the host learns our MAC <-> IP binding.
+        let arp = ArpPacket::gratuitous(our_mac, OUR_IP);
+        Self::send_datagram(&xhc, slot, &mut ring, &desc, arp.as_slice(), 0)
+            .await?;
+        info!("NCM: sent gratuitous ARP for {OUR_IP}");
+        // Keep this task alive forever so `ring`'s memory stays valid; later
+        // milestones will replace this with a real transmit loop.
         core::future::pending::<()>().await;
         Ok(())
     }
@@ -361,8 +364,9 @@ impl UsbNcmDriver {
         let ntbparams =
             Self::request_get_ntb_parameters(xhc, slot, ctrl_ep_ring).await?;
         info!("ntbparams: {ntbparams:?}");
+
         let our_mac = parse_mac_hex_str(&mac_addr)?;
-        info!("NCM: our MAC = {our_mac:02X?}");
+        info!("NCM: our MAC = {our_mac:?}, IP = {OUR_IP}");
 
         spawn_global(Self::poll_int_in(
             xhc.clone(),
