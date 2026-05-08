@@ -141,7 +141,7 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             }
             "debug" => run_cmd_debug(&args),
             "show" => run_cmd_show(&args),
-            "reboot" => run_cmd_reboot(&args),
+            "reboot" | "r" => run_cmd_reboot(&args),
             "" => Ok(()),
             _ => Err("Unknown command"),
         }
@@ -191,6 +191,15 @@ mod run_cmd_tests {
         // Without a reset register, the command fails.
         *REBOOT_PARAMS.lock() = None;
         assert!(run_cmd("reboot").is_err());
+        *REBOOT_PARAMS.lock() = old_params;
+    }
+
+    #[test_case]
+    fn r_is_a_short_name_of_reboot() {
+        // Without a reset register, both fail for the same reason.
+        let old_params = REBOOT_PARAMS.lock().take();
+        assert!(run_cmd("reboot").is_err());
+        assert_eq!(run_cmd("r"), run_cmd("reboot"));
         *REBOOT_PARAMS.lock() = old_params;
     }
 }
