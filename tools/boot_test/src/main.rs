@@ -49,6 +49,12 @@ fn run() -> Result<()> {
     os.monitor("device_del full_speed_keyboard")?;
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
+    // Ctrl+Space works there too.
+    os.press_key("ctrl-spc")?;
+    os.press_keys("a\n")?;
+    os.press_key("ctrl-spc")?;
+    os.press_keys("\n")?;
+    os.expect("Unknown command: あ")?;
     Ok(())
 }
 
