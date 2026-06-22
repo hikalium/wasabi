@@ -13,14 +13,6 @@ use os::Os;
 use os::Result;
 use std::process::ExitCode;
 
-/// Tells if `bytes` are in the frames that QEMU has captured on its
-/// network.
-fn captured_frames_have(bytes: &[u8]) -> Result<bool> {
-    let pcap = concat!(env!("CARGO_MANIFEST_DIR"), "/../../log/usbnet0.pcap");
-    let captured = std::fs::read(pcap).map_err(|e| format!("{pcap}: {e}"))?;
-    Ok(captured.windows(bytes.len()).any(|w| w == bytes))
-}
-
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
     // The class code of the xHC is read from the PCI bus.
@@ -43,14 +35,9 @@ fn run() -> Result<()> {
     // The adapter tells that the link is up, and its speed.
     os.expect_since_boot("NETWORK_CONNECTION: Connected")?;
     os.expect_since_boot("CONNECTION_SPEED_CHANGE: up = 1000000000 bps")?;
-    // The adapter tells its addresses with an ARP packet, and QEMU
-    // captures it on its network. In the packet, the IP address of the
-    // sender, 10.0.2.15, follows its MAC address.
-    os.expect_since_boot("NCM: sent gratuitous ARP for 10.0.2.15")?;
-    let sender = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15];
-    if !captured_frames_have(&sender)? {
-        return Err("the ARP packet is not in log/usbnet0.pcap".to_string());
-    }
+    // The adapter gets its IP address from the DHCP server of QEMU: a
+    // frame goes out to the network of QEMU, and the answer comes in.
+    os.expect_since_boot("DHCP: assigned IP 10.0.2.15")?;
     // The command shell takes a command from the USB keyboard...
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
