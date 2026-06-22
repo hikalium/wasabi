@@ -73,6 +73,33 @@ pub fn has_ip() -> bool {
     our_ip() != IpV4Addr::new([0, 0, 0, 0])
 }
 
+pub fn netmask() -> Option<IpV4Addr> {
+    *NETMASK.lock()
+}
+
+pub fn router() -> Option<IpV4Addr> {
+    *ROUTER.lock()
+}
+
+/// Pick the link-layer next hop for a destination IP: the destination
+/// itself when it shares our subnet, otherwise the DHCP-learned default
+/// router. With no netmask/router yet (pre-DHCP) we fall back to the
+/// destination, i.e. the old link-local behaviour. Note this only
+/// chooses where to send at layer 2 — the IP header still carries the
+/// final destination.
+pub fn next_hop(dst: IpV4Addr) -> IpV4Addr {
+    if let (Some(mask), Some(router)) = (netmask(), router()) {
+        let ip = our_ip().bytes();
+        let m = mask.bytes();
+        let d = dst.bytes();
+        let on_subnet = (0..4).all(|i| (ip[i] & m[i]) == (d[i] & m[i]));
+        if !on_subnet {
+            return router;
+        }
+    }
+    dst
+}
+
 // Our own MAC, learned from the device's iMacAddress descriptor during
 // NCM init. Set once `run()` has finished negotiating, before the first
 // frame is sent. Consumers (e.g. the `ping` command) read this to build
@@ -1081,5 +1108,20 @@ mod tests {
         let announce = UsbNcmDriver::handle_dhcp_rx(&reply, OUR_MAC_IN_TESTS);
         assert_eq!(announce, None);
         assert!(!has_ip());
+    }
+
+    #[test_case]
+    fn next_hop_is_the_router_for_a_destination_off_our_subnet() {
+        let router = IpV4Addr::new([10, 0, 2, 2]);
+        let neighbor = IpV4Addr::new([10, 0, 2, 3]);
+        let on_another_subnet = IpV4Addr::new([10, 0, 3, 3]);
+        // Without a lease, every destination is taken as a neighbor.
+        assert_eq!(next_hop(on_another_subnet), on_another_subnet);
+        set_our_ip(IpV4Addr::new([10, 0, 2, 15]));
+        *NETMASK.lock() = Some(IpV4Addr::new([255, 255, 255, 0]));
+        *ROUTER.lock() = Some(router);
+        assert_eq!(next_hop(neighbor), neighbor);
+        assert_eq!(next_hop(on_another_subnet), router);
+        forget_the_lease();
     }
 }
