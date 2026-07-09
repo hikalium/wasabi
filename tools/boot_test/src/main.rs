@@ -16,9 +16,10 @@ use std::process::ExitCode;
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
     // The chars that come to the serial port go to a console, which
-    // shows them.
-    os.send_to_serial("serial")?;
-    os.expect("serial")?;
+    // shows them. A terminal ends a line with CR, LF, or both, and the
+    // console takes each of them as one Enter key.
+    os.send_to_serial("cr\rlf\ncrlf\r\n")?;
+    os.expect("cr\ncr\nlf\nlf\ncrlf\ncrlf\n")?;
     // The console shows the chars of the keys as they come. The
     // Backspace key takes the last char back. The Enter key ends the
     // line, and the console prints the line once more.
