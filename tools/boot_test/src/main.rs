@@ -15,6 +15,9 @@ use std::process::ExitCode;
 
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
+    // The xHCI driver reads the names of the devices on its ports.
+    os.expect("Some(\"QEMU USB Keyboard\")")?;
+    os.expect("Some(\"QEMU USB Tablet\")")?;
     // The command shell takes a command from the USB keyboard...
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
