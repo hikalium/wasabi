@@ -24,6 +24,12 @@ fn run() -> Result<()> {
     // ...and from the serial port.
     os.send_to_serial("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
+    // The tablet tells the OS that its left button is pressed.
+    os.press_keys("debug mouse on\n")?;
+    os.monitor("mouse_button 1")?;
+    os.expect("[1, 0, 0, 0, 0, 0]: ")?;
+    os.monitor("mouse_button 0")?;
+    os.press_keys("debug mouse off\n")?;
     // Ctrl+Space turns the IME on, and off again.
     os.press_key("ctrl-spc")?;
     os.press_keys("a\n")?;
