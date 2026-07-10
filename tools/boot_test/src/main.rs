@@ -24,6 +24,12 @@ fn run() -> Result<()> {
     // ...and from the serial port.
     os.send_to_serial("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
+    // Ctrl+Space turns the IME on, and off again.
+    os.press_key("ctrl-spc")?;
+    os.press_keys("a\n")?;
+    os.press_key("ctrl-spc")?;
+    os.press_keys("\n")?;
+    os.expect("Unknown command: あ")?;
     // A FullSpeed keyboard works too. The first keyboard is unplugged
     // so that QEMU sends the keys to this one.
     os.monitor("device_add usb-kbd,usb_version=1,id=full_speed_keyboard")?;
