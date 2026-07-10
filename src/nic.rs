@@ -4,12 +4,14 @@ use crate::arp::ArpPacket;
 use crate::eth::EthernetAddr;
 use crate::executor::spawn_global;
 use crate::executor::with_timeout;
+use crate::executor::yield_execution;
 use crate::icmp;
 use crate::icmp::IcmpPacket;
 use crate::info;
 use crate::ip::IpV4Addr;
 use crate::ip::IpV4Packet;
 use crate::ip::IpV4Protocol;
+use crate::mutex::Mutex;
 use crate::ncm;
 use crate::print::hexdump_bytes;
 use crate::result::Result;
@@ -25,15 +27,30 @@ use crate::usb::UsbDeviceDriver;
 use crate::warn;
 use crate::xhci::Controller;
 use crate::xhci::EventFuture;
+use crate::xhci::GenericTrbEntry;
 use crate::xhci::NormalTrb;
 use crate::xhci::TransferRing;
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::future::poll_fn;
+use core::future::Future;
+use core::pin::pin;
+use core::task::Poll;
 use core::time::Duration;
 
 const OUR_IP: IpV4Addr = IpV4Addr::new([10, 0, 2, 15]);
+
+// Frames produced asynchronously by other tasks that `poll_bulk`
+// drains and ships out the bulk-OUT endpoint at the bottom of each
+// rx iteration.
+static NET_TX_QUEUE: Mutex<VecDeque<Vec<u8>>> = Mutex::new(VecDeque::new());
+
+pub fn enqueue_tx_frame(frame: Vec<u8>) {
+    NET_TX_QUEUE.lock().push_back(frame);
+}
 
 // Parse a 12-character upper-case hex MAC string from the device's
 // iMacAddress descriptor (CDC ECM 1.2 §5.4) into the 6 raw bytes.
@@ -174,9 +191,16 @@ impl UsbNcmDriver {
                 bulk_in_ring.push(NormalTrb::new_in(&mut buf).into())?;
 
             xhc.notify_ep(slot, bulk_in_desc.dci())?;
-            EventFuture::new_for_trb(&xhc.primary_event_ring, trb_ptr_waiting)
-                .await?
-                .transfer_result_ok()?;
+            Self::wait_rx_sending_queued(
+                &xhc,
+                slot,
+                trb_ptr_waiting,
+                &mut bulk_out_ring,
+                &bulk_out_desc,
+                &mut tx_seq,
+            )
+            .await?
+            .transfer_result_ok()?;
             let nth = match ncm::parse_nth16(&buf) {
                 Ok(nth) => nth,
                 Err(_) => continue,
@@ -246,6 +270,9 @@ impl UsbNcmDriver {
                     }
                 }
             }
+            // Frames produced asynchronously by other tasks ride out
+            // on the same iteration.
+            replies.extend(NET_TX_QUEUE.lock().drain(..));
             for reply in replies {
                 Self::send_datagram(
                     &xhc,
@@ -258,6 +285,41 @@ impl UsbNcmDriver {
                 .await?;
                 tx_seq = tx_seq.wrapping_add(1);
             }
+        }
+    }
+    // Wait for the bulk-in TRB to complete. While waiting, send the
+    // frames that other tasks put in NET_TX_QUEUE, so that they do not
+    // have to wait until the next frame arrives.
+    async fn wait_rx_sending_queued(
+        xhc: &Rc<Controller>,
+        slot: u8,
+        trb_ptr: u64,
+        bulk_out_ring: &mut TransferRing,
+        bulk_out_desc: &EndpointDescriptor,
+        tx_seq: &mut u16,
+    ) -> Result<GenericTrbEntry> {
+        let mut rx =
+            pin!(EventFuture::new_for_trb(&xhc.primary_event_ring, trb_ptr));
+        loop {
+            let frames: Vec<Vec<u8>> = NET_TX_QUEUE.lock().drain(..).collect();
+            for frame in frames {
+                Self::send_datagram(
+                    xhc,
+                    slot,
+                    bulk_out_ring,
+                    bulk_out_desc,
+                    &frame,
+                    *tx_seq,
+                )
+                .await?;
+                *tx_seq = tx_seq.wrapping_add(1);
+            }
+            if let Poll::Ready(ev) =
+                poll_fn(|cx| Poll::Ready(rx.as_mut().poll(cx))).await
+            {
+                return ev;
+            }
+            yield_execution().await;
         }
     }
     async fn send_datagram(
