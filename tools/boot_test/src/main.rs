@@ -51,6 +51,12 @@ fn run() -> Result<()> {
     // The xHCI driver reads the names of the devices on its ports.
     os.expect("Some(\"QEMU USB Keyboard\")")?;
     os.expect("Some(\"QEMU USB Tablet\")")?;
+    // Ctrl+Space turns the IME on, and off again.
+    os.press_key("ctrl-spc")?;
+    os.press_keys("a\n")?;
+    os.press_key("ctrl-spc")?;
+    os.press_keys("\n")?;
+    os.expect("Unknown command: あ")?;
     // A FullSpeed keyboard works too. The first keyboard is unplugged
     // so that QEMU sends the keys to this one.
     os.monitor("device_add usb-kbd,usb_version=1,id=full_speed_keyboard")?;
