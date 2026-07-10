@@ -206,15 +206,17 @@ impl PciXhciDriver {
         xhc: &Rc<Controller>,
         port: usize,
     ) -> Result<()> {
-        info!("xhci: port {port} is connected");
         let slot = Self::init_port(xhc, port).await?;
-        info!("slot {slot} is assigned for port {port}");
-        let mut ctrl_ep_ring = Self::address_device(xhc, port, slot).await?;
-        info!("AddressDeviceCommand succeeded");
-        let device_descriptor =
-            usb::request_device_descriptor(xhc, slot, &mut ctrl_ep_ring)
-                .await?;
-        info!("Got a DeviceDescriptor: {device_descriptor:?}");
+        let mut ctrl_ep_ring = with_timeout(
+            Duration::from_secs(1),
+            Self::address_device(xhc, port, slot),
+        )
+        .await?;
+        let device_descriptor = with_timeout(
+            Duration::from_secs(1),
+            usb::request_device_descriptor(xhc, slot, &mut ctrl_ep_ring),
+        )
+        .await?;
         let vid = device_descriptor.vendor_id;
         let pid = device_descriptor.product_id;
         info!(
@@ -225,25 +227,44 @@ impl PciXhciDriver {
             device_descriptor.device_protocol
         );
         let mut strings = usb::StringDescriptorReader::default();
-        let vendor = strings
-            .read(
+        let vendor = with_timeout(
+            Duration::from_secs(1),
+            strings.read(
                 xhc,
                 slot,
                 &mut ctrl_ep_ring,
                 device_descriptor.manufacturer_idx,
-            )
-            .await?;
-        let product = strings
-            .read(xhc, slot, &mut ctrl_ep_ring, device_descriptor.product_idx)
-            .await?;
-        let serial = strings
-            .read(xhc, slot, &mut ctrl_ep_ring, device_descriptor.serial_idx)
-            .await?;
+            ),
+        )
+        .await?;
+        let product = with_timeout(
+            Duration::from_secs(1),
+            strings.read(
+                xhc,
+                slot,
+                &mut ctrl_ep_ring,
+                device_descriptor.product_idx,
+            ),
+        )
+        .await?;
+        let serial = with_timeout(
+            Duration::from_secs(1),
+            strings.read(
+                xhc,
+                slot,
+                &mut ctrl_ep_ring,
+                device_descriptor.serial_idx,
+            ),
+        )
+        .await?;
         info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
-        let descriptors = usb::request_config_descriptor_and_rest(
-            xhc,
-            slot,
-            &mut ctrl_ep_ring,
+        let descriptors = with_timeout(
+            Duration::from_secs(1),
+            usb::request_config_descriptor_and_rest(
+                xhc,
+                slot,
+                &mut ctrl_ep_ring,
+            ),
         )
         .await?;
         info!("xhci: {descriptors:?}");
