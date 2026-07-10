@@ -1133,7 +1133,8 @@ impl Controller {
         // 1: Report Protocol
         ctrl_ep_ring.push(
             SetupStageTrb::new(
-                SetupStageTrb::REQ_TYPE_TO_INTERFACE,
+                SetupStageTrb::REQ_TYPE_TO_INTERFACE
+                    | SetupStageTrb::REQ_TYPE_TYPE_CLASS,
                 SetupStageTrb::REQ_SET_PROTOCOL,
                 protocol as u16,
                 interface_number as u16,
