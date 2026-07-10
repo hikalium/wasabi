@@ -48,6 +48,9 @@ fn run() -> Result<()> {
     os.press_keys("r\n\n")?;
     os.expect("Rebooting...")?;
     os.wait_for_boot()?;
+    // The xHCI driver reads the names of the devices on its ports.
+    os.expect("Some(\"QEMU USB Keyboard\")")?;
+    os.expect("Some(\"QEMU USB Tablet\")")?;
     Ok(())
 }
 
