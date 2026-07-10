@@ -24,6 +24,13 @@ fn run() -> Result<()> {
     // ...and from the serial port.
     os.send_to_serial("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
+    // A FullSpeed keyboard works too. The first keyboard is unplugged
+    // so that QEMU sends the keys to this one.
+    os.monitor("device_add usb-kbd,usb_version=1,id=full_speed_keyboard")?;
+    os.expect("updating max packet size to 8")?;
+    os.monitor("device_del /machine/peripheral-anon/device[1]")?;
+    os.press_keys("uname\n")?;
+    os.expect("WasabiOS 0.1.0")?;
     Ok(())
 }
 
