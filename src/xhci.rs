@@ -217,117 +217,44 @@ impl PciXhciDriver {
         info!("Got a DeviceDescriptor: {device_descriptor:?}");
         let vid = device_descriptor.vendor_id;
         let pid = device_descriptor.product_id;
-        info!("xhci: device detected: vid:pid = {vid:#06X}:{pid:#06X}",);
-        if let Ok(e) =
-            usb::request_string_descriptor_zero(xhc, slot, &mut ctrl_ep_ring)
-                .await
-        {
-            let lang_id = u16::from_le_bytes([e[0], e[1]]);
-            let vendor = if device_descriptor.manufacturer_idx != 0 {
-                Some(
-                    usb::request_string_descriptor(
-                        xhc,
-                        slot,
-                        &mut ctrl_ep_ring,
-                        lang_id,
-                        device_descriptor.manufacturer_idx,
-                    )
-                    .await?,
-                )
-            } else {
-                None
-            };
-            let product = if device_descriptor.product_idx != 0 {
-                Some(
-                    usb::request_string_descriptor(
-                        xhc,
-                        slot,
-                        &mut ctrl_ep_ring,
-                        lang_id,
-                        device_descriptor.product_idx,
-                    )
-                    .await?,
-                )
-            } else {
-                None
-            };
-            let serial = if device_descriptor.serial_idx != 0 {
-                Some(
-                    usb::request_string_descriptor(
-                        xhc,
-                        slot,
-                        &mut ctrl_ep_ring,
-                        lang_id,
-                        device_descriptor.serial_idx,
-                    )
-                    .await?,
-                )
-            } else {
-                None
-            };
-            info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
-            {
-                let lang_id = u16::from_le_bytes([e[0], e[1]]);
-                let vendor = if device_descriptor.manufacturer_idx != 0 {
-                    Some(
-                        usb::request_string_descriptor(
-                            xhc,
-                            slot,
-                            &mut ctrl_ep_ring,
-                            lang_id,
-                            device_descriptor.manufacturer_idx,
-                        )
-                        .await?,
-                    )
-                } else {
-                    None
-                };
-                let product = if device_descriptor.product_idx != 0 {
-                    Some(
-                        usb::request_string_descriptor(
-                            xhc,
-                            slot,
-                            &mut ctrl_ep_ring,
-                            lang_id,
-                            device_descriptor.product_idx,
-                        )
-                        .await?,
-                    )
-                } else {
-                    None
-                };
-                let serial = if device_descriptor.serial_idx != 0 {
-                    Some(
-                        usb::request_string_descriptor(
-                            xhc,
-                            slot,
-                            &mut ctrl_ep_ring,
-                            lang_id,
-                            device_descriptor.serial_idx,
-                        )
-                        .await?,
-                    )
-                } else {
-                    None
-                };
-                info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
-            }
-            let descriptors = usb::request_config_descriptor_and_rest(
+        info!(
+            "xhci: device detected: vid:pid = {vid:#06X}:{pid:#06X}, \
+            class/sub/prot = {:#04X}:{:#04X}:{:#04X}",
+            device_descriptor.device_class,
+            device_descriptor.device_subclass,
+            device_descriptor.device_protocol
+        );
+        let mut strings = usb::StringDescriptorReader::default();
+        let vendor = strings
+            .read(
                 xhc,
                 slot,
                 &mut ctrl_ep_ring,
+                device_descriptor.manufacturer_idx,
             )
             .await?;
-            info!("xhci: {descriptors:?}");
-            if let Err(e) = Self::start_device_driver(
-                xhc.clone(),
-                slot,
-                ctrl_ep_ring,
-                device_descriptor,
-                descriptors,
-            ) {
-                warn!("Failed to start USB device driver: {e:?}");
-            }
+        let product = strings
+            .read(xhc, slot, &mut ctrl_ep_ring, device_descriptor.product_idx)
+            .await?;
+        let serial = strings
+            .read(xhc, slot, &mut ctrl_ep_ring, device_descriptor.serial_idx)
+            .await?;
+        info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
+        let descriptors = usb::request_config_descriptor_and_rest(
+            xhc,
+            slot,
+            &mut ctrl_ep_ring,
+        )
+        .await?;
+        info!("xhci: {descriptors:?}");
+        if let Err(e) = Self::start_device_driver(
+            xhc.clone(),
+            slot,
+            ctrl_ep_ring,
+            device_descriptor,
+            descriptors,
+        ) {
+            warn!("Failed to start USB device driver: {e:?}");
         }
         Ok(())
     }
