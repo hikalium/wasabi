@@ -189,6 +189,16 @@ impl Os {
     pub fn expect(&mut self, text: &str) -> Result<()> {
         self.expect_within(text, EXPECT_TIMEOUT)
     }
+    /// Waits until the OS prints `text`, and counts what it has printed
+    /// since the boot too. This is for a task that prints in its own
+    /// time, such as the driver of a device.
+    pub fn expect_since_boot(&mut self, text: &str) -> Result<()> {
+        let checked = self.checked;
+        self.checked = 0;
+        let result = self.expect(text);
+        self.checked = checked;
+        result
+    }
     fn expect_within(&mut self, text: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {

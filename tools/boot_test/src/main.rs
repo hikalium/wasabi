@@ -23,6 +23,8 @@ fn run() -> Result<()> {
     os.expect("Some(\"QEMU USB NCM Network Device\")")?;
     os.expect("Some(\"QEMU USB Keyboard\")")?;
     os.expect("Some(\"QEMU USB Tablet\")")?;
+    // The driver of the network adapter finds the NCM interface.
+    os.expect_since_boot("IfaceDesc { num=0, alt=0, csp=0x02:0x0D:0x00 }")?;
     // The command shell takes a command from the USB keyboard...
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
