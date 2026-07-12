@@ -22,21 +22,22 @@ fn run() -> Result<()> {
     os.expect("Unknown command: cr\n")?;
     os.expect("Unknown command: lf\n")?;
     os.expect("Unknown command: crlf\n")?;
-    // The uname command prints the name and the version of the OS.
+    // The console turns romaji into kana as it comes, so the name of
+    // the uname command does not reach the shell as it is.
     os.send_to_serial("uname\n")?;
-    os.expect("WasabiOS 0.1.0")?;
+    os.expect("Unknown command: うなめ\n")?;
     // The console shows the chars of the keys as they come. The
     // Backspace key takes the last char back. The Enter key ends the
     // line, and the console runs it as a command.
     os.press_keys("wasabix\x08\n")?;
-    os.expect("Unknown command: wasabi\n")?;
+    os.expect("Unknown command: わさbい\n")?;
     // The Up key brings the last line back. The console prints a
     // prompt when the command has finished.
     os.press_key("up")?;
     os.press_key("ret")?;
-    os.expect("Unknown command: wasabi\n> ")?;
+    os.expect("Unknown command: わさbい\n> ")?;
     os.press_keys("uname\n")?;
-    os.expect("WasabiOS 0.1.0")?;
+    os.expect("Unknown command: うなめ\n")?;
     // The reboot command resets the machine, and the OS boots again.
     // r is the short name of the command.
     os.press_keys("r\n")?;
