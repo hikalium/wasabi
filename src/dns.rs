@@ -3,14 +3,20 @@ extern crate alloc;
 use crate::eth::EthernetAddr;
 use crate::eth::EthernetHeader;
 use crate::eth::EthernetType;
+use crate::executor::sleep;
 use crate::ip::IpV4Addr;
 use crate::ip::IpV4Packet;
 use crate::ip::IpV4Protocol;
+use crate::mutex::Mutex;
+use crate::mutex::MutexGuard;
 use crate::result::Result;
 use crate::slice::Sliceable;
 use crate::udp::UdpPacket;
 use alloc::vec::Vec;
 use core::mem::size_of;
+use core::sync::atomic::AtomicU16;
+use core::sync::atomic::Ordering;
+use core::time::Duration;
 
 pub const PORT_DNS: u16 = 53;
 // Fixed ephemeral source port for our queries. One query is outstanding
@@ -34,6 +40,51 @@ struct DnsHeader {
 }
 const _: () = assert!(size_of::<DnsHeader>() - size_of::<UdpPacket>() == 12);
 unsafe impl Sliceable for DnsHeader {}
+
+// Most recent DNS reply frame, stashed by the NCM rx path for the
+// waiting `dns` command to pick up.
+static DNS_RX: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// Called from the NCM rx path for any UDP frame whose source port is
+/// 53. Stores the raw frame so a pending query can parse it.
+pub fn deliver_response(frame: &[u8]) {
+    *DNS_RX.lock() = Some(frame.to_vec());
+}
+
+/// Clear any stale reply before sending a new query.
+pub fn clear_response() {
+    *DNS_RX.lock() = None;
+}
+
+/// Take a stored reply frame, if one has arrived.
+pub fn take_response() -> Option<Vec<u8>> {
+    DNS_RX.lock().take()
+}
+
+// A reply comes back to one port and is kept in one place (`DNS_RX`),
+// so only one query can be outstanding at a time. A task holds this
+// lock from before it sends a query until it is done with the reply.
+static DNS_TURN: Mutex<()> = Mutex::new(());
+
+/// Wait until no other query is outstanding. The turn of the caller ends
+/// when the returned guard is dropped.
+pub async fn wait_for_turn() -> MutexGuard<'static, ()> {
+    loop {
+        if let Ok(turn) = DNS_TURN.try_lock() {
+            return turn;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// The ID of the next query (RFC 1035 4.1.1). A server copies the ID of a
+// query into its reply. Each query gets an ID of its own, so that a late
+// reply to a query we gave up on is not taken for the reply to the next.
+static NEXT_TRANSACTION_ID: AtomicU16 = AtomicU16::new(0x4321);
+
+pub fn next_transaction_id() -> u16 {
+    NEXT_TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Build a DNS A-record query for `hostname` as a complete Ethernet
 /// frame. The frame is addressed at layer 2 to `next_hop_mac` (the
@@ -264,5 +315,11 @@ mod tests {
         assert!(parse_response(&reply(1, &[5, b'a'])).is_none());
         // The frame ends in the middle of the header.
         assert!(parse_response(&reply(0, &[])[..MESSAGE + 5]).is_none());
+    }
+
+    #[test_case]
+    fn next_transaction_id_is_new_each_time() {
+        let first = next_transaction_id();
+        assert_eq!(next_transaction_id(), first.wrapping_add(1));
     }
 }
