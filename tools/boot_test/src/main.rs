@@ -60,6 +60,9 @@ fn run() -> Result<()> {
     os.expect_since_boot("IfaceDesc { num=0, alt=0, csp=0x02:0x0D:0x00 }")?;
     // ...and reads the MAC address that QEMU gave to the adapter.
     os.expect_since_boot("iMacAddress: \"525400123456\"")?;
+    // ...and the NTB parameters. [ncm_1_1] Table 7-3: they are 28 bytes
+    // long, and the bit 0 of the next field says 16-bit NTBs are there.
+    os.expect_since_boot("ntbparams: [28, 0, 1, 0, ")?;
     // The tablet tells the OS that its left button is pressed.
     os.press_keys("debug mouse on\n")?;
     os.monitor("mouse_button 1")?;
