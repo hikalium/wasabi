@@ -114,6 +114,8 @@ pub struct Os {
     output: Arc<Mutex<Output>>,
     /// How much of the output expect() has gone through.
     checked: usize,
+    /// Where the output of the last boot starts.
+    booted_at: usize,
 }
 
 impl Os {
@@ -157,6 +159,7 @@ impl Os {
             serial,
             output,
             checked: 0,
+            booted_at: 0,
         };
         os.wait_for_boot()?;
         Ok(os)
@@ -165,6 +168,7 @@ impl Os {
     /// boot. A machine that is reset boots the OS once more.
     pub fn wait_for_boot(&mut self) -> Result<()> {
         self.expect_within(FIRST_LINE, BOOT_TIMEOUT)?;
+        self.booted_at = self.checked;
         self.wait_for_silence()
     }
     /// Waits until the OS has stopped printing: it has gone through
@@ -194,6 +198,16 @@ impl Os {
     /// twice can be waited for twice.
     pub fn expect(&mut self, text: &str) -> Result<()> {
         self.expect_within(text, EXPECT_TIMEOUT)
+    }
+    /// Waits until the OS prints `text`, and counts what it has printed
+    /// since the last boot too. This is for a task that prints in its
+    /// own time, such as the driver of a device.
+    pub fn expect_since_boot(&mut self, text: &str) -> Result<()> {
+        let checked = self.checked;
+        self.checked = self.booted_at;
+        let result = self.expect(text);
+        self.checked = checked;
+        result
     }
     fn expect_within(&mut self, text: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
