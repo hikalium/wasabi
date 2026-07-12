@@ -257,9 +257,11 @@ pub struct EndpointDescriptor {
     pub max_packet_size: u16,
     // interval:
     // [xhci] Table 6-12
-    // interval_ms = interval (For FS/LS Interrupt)
-    // interval_ms = 2^(interval-1) (For FS Isoch)
-    // interval_ms = 2^(interval-1) (For SSP/SS/HS)
+    // interval_ms = interval (For FS/LS Interrupt) (1-255) (3-10)
+    // interval_ms = 2^(interval-1) (For FS Isoch) (1-16) (3-18)
+    // interval_us = 2^(interval-1) * 125us (For SSP/SS/HS) (1-16) (0-15)
+    //
+    // For example, if bInterval = 11 for SS Interrupt, Interval will be 10.
     pub interval: u8,
 }
 impl EndpointDescriptor {
@@ -504,6 +506,113 @@ pub fn pick_interface_with_triple(
         Some((config, interface, desc_list))
     } else {
         None
+    }
+}
+pub fn descriptors_under_config(
+    descriptors: &[UsbDescriptor],
+    config_value: u8,
+) -> Vec<UsbDescriptor> {
+    let mut in_target_config = false;
+    let mut desc_list: Vec<UsbDescriptor> = Vec::new();
+    for d in descriptors {
+        if let UsbDescriptor::Config(e) = d {
+            if in_target_config {
+                // Next config begins so it's end of the target config
+                break;
+            }
+            if e.config_value() != config_value {
+                // Not this config
+                continue;
+            }
+            in_target_config = true;
+        }
+        if in_target_config {
+            desc_list.push(d.clone())
+        }
+    }
+    desc_list
+}
+pub fn descriptors_under_interface(
+    descriptors: &[UsbDescriptor],
+    interface_number: u8,
+    alt_setting: u8,
+) -> Vec<UsbDescriptor> {
+    let mut in_target_interface = false;
+    let mut desc_list: Vec<UsbDescriptor> = Vec::new();
+    for d in descriptors {
+        if let UsbDescriptor::Interface(e) = d {
+            if in_target_interface {
+                // Next interface begins so it's end of the target interface
+                break;
+            }
+            if e.interface_number != interface_number
+                || e.alt_setting != alt_setting
+            {
+                // Not this config
+                continue;
+            }
+            in_target_interface = true;
+        }
+        if in_target_interface {
+            desc_list.push(d.clone())
+        }
+    }
+    desc_list
+}
+#[cfg(test)]
+mod descriptor_scoping_tests {
+    use super::*;
+
+    // The descriptors of a device with two configurations. The interface 1
+    // of the second one has two alternate settings, as the data interface
+    // of a network adapter has.
+    fn descriptors() -> Vec<UsbDescriptor> {
+        let bytes = [
+            // Configuration 1
+            &[9, 2, 25, 0, 1, 1, 0, 0x80, 50][..],
+            &[9, 4, 0, 0, 1, 0xff, 0, 0, 0],
+            &[7, 5, 0x81, 3, 8, 0, 7],
+            // Configuration 2
+            &[9, 2, 57, 0, 2, 2, 0, 0x80, 50],
+            &[9, 4, 0, 0, 1, 2, 13, 0, 0],
+            &[7, 5, 0x82, 3, 16, 0, 9],
+            &[9, 4, 1, 0, 0, 10, 0, 1, 0],
+            &[9, 4, 1, 1, 2, 10, 0, 1, 0],
+            &[7, 5, 0x83, 2, 0, 2, 0],
+            &[7, 5, 0x03, 2, 0, 2, 0],
+        ]
+        .concat();
+        DescriptorIterator::new(&bytes).collect()
+    }
+    fn endpoint_addresses(descriptors: &[UsbDescriptor]) -> Vec<u8> {
+        descriptors
+            .iter()
+            .filter_map(|d| match d {
+                UsbDescriptor::Endpoint(e) => Some(e.endpoint_address),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test_case]
+    fn descriptors_of_one_config() {
+        let all = descriptors();
+        let config = descriptors_under_config(&all, 2);
+        assert!(matches!(
+            config[0],
+            UsbDescriptor::Config(c) if c.config_value() == 2
+        ));
+        assert_eq!(endpoint_addresses(&config), [0x82, 0x83, 0x03]);
+        assert!(descriptors_under_config(&all, 3).is_empty());
+    }
+    #[test_case]
+    fn descriptors_of_one_alt_setting() {
+        let config = descriptors_under_config(&descriptors(), 2);
+        let without_endpoints = descriptors_under_interface(&config, 1, 0);
+        assert_eq!(without_endpoints.len(), 1);
+        let with_endpoints = descriptors_under_interface(&config, 1, 1);
+        assert_eq!(with_endpoints.len(), 3);
+        assert_eq!(endpoint_addresses(&with_endpoints), [0x83, 0x03]);
     }
 }
 pub async fn request_hid_report_descriptor(
