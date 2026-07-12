@@ -1691,13 +1691,56 @@ pub struct InputControlContext {
 }
 const _: () = assert!(size_of::<InputControlContext>() == 0x20);
 impl InputControlContext {
-    pub fn add_context(&mut self, ici: usize) -> Result<()> {
-        if ici < 32 {
-            self.add_context_bitmap |= 1 << ici;
+    pub fn add_context(&mut self, dci: usize) -> Result<()> {
+        if dci < 32 {
+            self.add_context_bitmap |= 1 << dci;
+            self.drop_context_bitmap &= !(1 << dci);
             Ok(())
         } else {
             Err("Input context index out of range")
         }
+    }
+    pub fn drop_context(&mut self, dci: usize) -> Result<()> {
+        if dci < 32 {
+            self.drop_context_bitmap |= 1 << dci;
+            self.add_context_bitmap &= !(1 << dci);
+            Ok(())
+        } else {
+            Err("Input context index out of range")
+        }
+    }
+    pub fn drop_all_optional_endpoints(&mut self) {
+        self.drop_context_bitmap |= !0b11;
+    }
+}
+#[cfg(test)]
+mod input_control_context_tests {
+    use super::*;
+
+    #[test_case]
+    fn add_and_drop_flags_take_each_other_back() {
+        let mut ctx = InputControlContext::default();
+        // The slot context (DCI 0) and the endpoint 1 IN (DCI 3)
+        ctx.add_context(0).unwrap();
+        ctx.add_context(3).unwrap();
+        assert_eq!(ctx.add_context_bitmap, 0b1001);
+        assert_eq!(ctx.drop_context_bitmap, 0);
+        ctx.drop_context(3).unwrap();
+        assert_eq!(ctx.add_context_bitmap, 0b0001);
+        assert_eq!(ctx.drop_context_bitmap, 0b1000);
+        ctx.add_context(3).unwrap();
+        assert_eq!(ctx.add_context_bitmap, 0b1001);
+        assert_eq!(ctx.drop_context_bitmap, 0);
+        assert!(ctx.drop_context(32).is_err());
+    }
+    #[test_case]
+    fn slot_and_control_endpoint_are_not_dropped() {
+        // [xhci_1_2] 4.6.6: a Configure Endpoint Command does not use the
+        // Drop Context flags D0 and D1
+        let mut ctx = InputControlContext::default();
+        ctx.drop_all_optional_endpoints();
+        assert_eq!(ctx.drop_context_bitmap, !0b11);
+        assert_eq!(ctx.add_context_bitmap, 0);
     }
 }
 
