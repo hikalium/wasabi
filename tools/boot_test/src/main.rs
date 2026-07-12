@@ -65,6 +65,9 @@ fn run() -> Result<()> {
     os.expect_since_boot("ntbparams: [28, 0, 1, 0, ")?;
     // ...and selects the configuration 2, where the NCM interface is.
     os.expect_since_boot("config_value=2")?;
+    // The adapter tells that the link is up, and its speed.
+    os.expect_since_boot("NETWORK_CONNECTION: Connected")?;
+    os.expect_since_boot("CONNECTION_SPEED_CHANGE: up = 1000000000 bps")?;
     // The tablet tells the OS that its left button is pressed.
     os.press_keys("debug mouse on\n")?;
     os.monitor("mouse_button 1")?;
