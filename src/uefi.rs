@@ -309,6 +309,16 @@ pub struct VramBufferInfo {
     height: i64,
     pixels_per_line: i64,
 }
+impl VramBufferInfo {
+    pub const fn null() -> Self {
+        Self {
+            buf: null_mut(),
+            width: 0,
+            height: 0,
+            pixels_per_line: 0,
+        }
+    }
+}
 impl Bitmap for VramBufferInfo {
     fn bytes_per_pixel(&self) -> i64 {
         4
@@ -324,6 +334,19 @@ impl Bitmap for VramBufferInfo {
     }
     fn buf_mut(&mut self) -> *mut u8 {
         self.buf
+    }
+}
+#[cfg(test)]
+mod vram_buffer_info_tests {
+    use super::VramBufferInfo;
+    use crate::graphics::fill_rect;
+    use crate::graphics::Bitmap;
+
+    #[test_case]
+    fn null_vram_has_no_pixel_to_draw_on() {
+        let mut vram = VramBufferInfo::null();
+        assert!(vram.pixel_at_mut(0, 0).is_none());
+        assert!(fill_rect(&mut vram, 0xffffff, 0, 0, 1, 1).is_err());
     }
 }
 
