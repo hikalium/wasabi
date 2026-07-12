@@ -58,6 +58,8 @@ fn run() -> Result<()> {
     os.expect("Some(\"QEMU USB Tablet\")")?;
     // The driver of the network adapter finds the NCM interface.
     os.expect_since_boot("IfaceDesc { num=0, alt=0, csp=0x02:0x0D:0x00 }")?;
+    // ...and reads the MAC address that QEMU gave to the adapter.
+    os.expect_since_boot("iMacAddress: \"525400123456\"")?;
     // The tablet tells the OS that its left button is pressed.
     os.press_keys("debug mouse on\n")?;
     os.monitor("mouse_button 1")?;
