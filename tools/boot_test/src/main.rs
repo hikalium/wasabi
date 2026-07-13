@@ -1,6 +1,7 @@
 //! Boots the OS in QEMU and checks, from the outside, that it works
 //! when a person uses it: this program writes to the serial port of
-//! the OS and reads what the OS prints there.
+//! the OS, presses a button of the mouse of QEMU, and reads what the
+//! OS prints to the serial port.
 //!
 //! Run with `cargo run` in this directory. scripts/check.sh does so
 //! for every commit. A commit that changes what the OS does for its
@@ -17,6 +18,10 @@ fn run() -> Result<()> {
     // The OS logs the bytes that come to its serial port.
     os.send_to_serial("a")?;
     os.expect("serial input: 0x61 = Some('a')")?;
+    // The driver of the USB tablet logs the reports of the tablet. The
+    // first byte of a report has the buttons: the left one is bit 0.
+    os.monitor("mouse_button 1")?;
+    os.expect("[1, 0, 0, 0, 0, 0, 0, 0]: (Some(1), ")?;
     Ok(())
 }
 
