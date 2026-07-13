@@ -1,9 +1,11 @@
 extern crate alloc;
 
+use crate::acpi::RebootParams;
 use crate::error;
 use crate::hpet::global_timestamp;
 use crate::info;
 use crate::init::EFI_MEMORY_MAP;
+use crate::init::REBOOT_PARAMS;
 use crate::keyboard::KeyEvent;
 use crate::print;
 use crate::println;
@@ -13,6 +15,7 @@ use crate::warn;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::swap;
+use core::ptr::write_volatile;
 
 #[derive(Default)]
 pub struct Console {
@@ -109,6 +112,24 @@ pub fn run_cmd_show(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+pub fn run_cmd_reboot(_args: &[&str]) -> Result<()> {
+    let params = (*REBOOT_PARAMS.lock())
+        .as_ref()
+        .ok_or("RESET_PARAMS not set so can't reboot via ACPI")?
+        .clone();
+    info!("Using params: {params:?}");
+    info!("Rebooting...");
+    match params {
+        RebootParams::Memory { addr, value } => unsafe {
+            write_volatile(addr as *mut u8, value)
+        },
+        RebootParams::Io { addr, value } => {
+            crate::x86::write_io_port_u8(addr, value)
+        }
+    }
+    Ok(())
+}
+
 pub fn run_cmd(cmdline: &str) -> Result<()> {
     let args = cmdline.trim();
     let args: Vec<&str> = args.split(' ').collect();
@@ -120,6 +141,7 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             }
             "debug" => run_cmd_debug(&args),
             "show" => run_cmd_show(&args),
+            "reboot" => run_cmd_reboot(&args),
             "" => Ok(()),
             _ => Err("Unknown command"),
         }
@@ -152,6 +174,24 @@ mod run_cmd_tests {
         assert_eq!(run_cmd("show mmap"), Ok(()));
         // Without mmap, it prints how to use the command.
         assert_eq!(run_cmd("show"), Ok(()));
+    }
+
+    #[test_case]
+    fn reboot_writes_the_reset_value_to_the_reset_register() {
+        // A byte of this test takes the place of the reset register,
+        // so that the machine that runs the tests is not reset.
+        let mut register = 0u8;
+        let params = RebootParams::Memory {
+            addr: &mut register as *mut u8 as usize,
+            value: 0x06,
+        };
+        let old_params = REBOOT_PARAMS.lock().replace(params);
+        assert_eq!(run_cmd("reboot"), Ok(()));
+        assert_eq!(register, 0x06);
+        // Without a reset register, the command fails.
+        *REBOOT_PARAMS.lock() = None;
+        assert!(run_cmd("reboot").is_err());
+        *REBOOT_PARAMS.lock() = old_params;
     }
 }
 
