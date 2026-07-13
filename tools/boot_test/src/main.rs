@@ -31,6 +31,10 @@ fn run() -> Result<()> {
     os.press_key("up")?;
     os.press_key("ret")?;
     os.expect("Unknown command: wasabi\n")?;
+    // The reboot command resets the machine, and the OS boots again.
+    os.press_keys("reboot\n")?;
+    os.expect("Rebooting...")?;
+    os.wait_for_boot()?;
     Ok(())
 }
 
