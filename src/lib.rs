@@ -40,6 +40,7 @@ pub mod serial;
 pub mod slice;
 pub mod stack;
 pub mod tablet;
+pub mod tcp;
 pub mod uefi;
 pub mod usb;
 pub mod volatile;
