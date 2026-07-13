@@ -208,14 +208,22 @@ pub fn draw_button<T: Bitmap>(
     w: i64,
     h: i64,
     fgc: u32,
+    is_pressed: bool,
 ) -> Result<()> {
     fill_rect(buf, fgc, left, top, w, h)?;
     let right = left + w - 1;
     let bottom = top + h - 1;
-    draw_line(buf, 0xffffff, left, top, right, top)?;
-    draw_line(buf, 0xffffff, left, top, left, bottom)?;
-    draw_line(buf, 0x000000, right, bottom, right, top)?;
-    draw_line(buf, 0x000000, right, bottom, left, bottom)?;
+    draw_line(buf, 0xffffff * !is_pressed as u32, left, top, right, top)?;
+    draw_line(buf, 0xffffff * !is_pressed as u32, left, top, left, bottom)?;
+    draw_line(buf, 0xffffff * is_pressed as u32, right, bottom, right, top)?;
+    draw_line(
+        buf,
+        0xffffff * is_pressed as u32,
+        right,
+        bottom,
+        left,
+        bottom,
+    )?;
     Ok(())
 }
 #[cfg(test)]
@@ -229,16 +237,16 @@ mod button_tests {
     const FACE: u32 = 0xc6c6c6;
 
     // A button of 6x4 pixels at (1, 1), on a background of BG.
-    fn new_button() -> BitmapBuffer {
+    fn new_button(is_pressed: bool) -> BitmapBuffer {
         let mut buf = BitmapBuffer::new(8, 8, 8);
         fill_rect(&mut buf, BG, 0, 0, 8, 8).unwrap();
-        draw_button(&mut buf, 1, 1, 6, 4, FACE).unwrap();
+        draw_button(&mut buf, 1, 1, 6, 4, FACE, is_pressed).unwrap();
         buf
     }
 
     #[test_case]
     fn button_has_white_edges_at_top_left_and_black_ones_at_bottom_right() {
-        let mut buf = new_button();
+        let mut buf = new_button(false);
         let mut at = |x, y| buf.pixel_at_mut(x, y).copied().unwrap();
         assert_eq!(at(3, 1), 0xffffff);
         assert_eq!(at(1, 2), 0xffffff);
@@ -247,6 +255,17 @@ mod button_tests {
         assert_eq!(at(3, 2), FACE);
         assert_eq!(at(0, 0), BG);
         assert_eq!(at(7, 5), BG);
+    }
+
+    #[test_case]
+    fn pressed_button_swaps_the_white_edges_and_the_black_ones() {
+        let mut buf = new_button(true);
+        let mut at = |x, y| buf.pixel_at_mut(x, y).copied().unwrap();
+        assert_eq!(at(3, 1), 0x000000);
+        assert_eq!(at(1, 2), 0x000000);
+        assert_eq!(at(6, 3), 0xffffff);
+        assert_eq!(at(3, 4), 0xffffff);
+        assert_eq!(at(3, 2), FACE);
     }
 }
 
