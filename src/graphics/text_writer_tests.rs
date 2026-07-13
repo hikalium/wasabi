@@ -11,9 +11,10 @@ fn line_has_ink<T: Bitmap>(buf: &mut T, line: i64) -> bool {
 // Writes `text` on a bitmap that has two lines of two chars. Returns
 // where the cursor is after that, and which of the lines have ink.
 fn write_on_two_lines(text: &str) -> ((i64, i64), [bool; 2]) {
-    let mut w = BitmapTextWriter::new(BitmapBuffer::new(16, 32, 16));
+    let bmp = Mutex::new(BitmapBuffer::new(16, 32, 16));
+    let mut w = BitmapTextWriter::new(&bmp);
     write!(w, "{text}").unwrap();
-    let has_ink = [0, 1].map(|line| line_has_ink(&mut w.buf, line));
+    let has_ink = [0, 1].map(|line| line_has_ink(&mut *bmp.lock(), line));
     ((w.cursor_x, w.cursor_y), has_ink)
 }
 
