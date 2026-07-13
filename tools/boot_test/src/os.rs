@@ -158,9 +158,14 @@ impl Os {
             output,
             checked: 0,
         };
-        os.expect_within(FIRST_LINE, BOOT_TIMEOUT)?;
-        os.wait_for_silence()?;
+        os.wait_for_boot()?;
         Ok(os)
+    }
+    /// Waits until the OS prints its first line and goes through its
+    /// boot. A machine that is reset boots the OS once more.
+    pub fn wait_for_boot(&mut self) -> Result<()> {
+        self.expect_within(FIRST_LINE, BOOT_TIMEOUT)?;
+        self.wait_for_silence()
     }
     /// Waits until the OS has stopped printing: it has gone through
     /// its boot and waits for input now.
