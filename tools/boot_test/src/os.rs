@@ -1,13 +1,16 @@
 //! Runs the OS in QEMU and lets a test use it from the outside: write
-//! to its serial port and wait for what it prints there.
+//! to its serial port, wait for what it prints there, and run the
+//! commands of the monitor of QEMU.
 //!
 //! The OS is started with `cargo run`, the same way as by hand, so
 //! scripts/launch_qemu.sh decides how QEMU runs. That script connects
 //! the serial port of the OS to the standard input and output of
-//! QEMU, which this program holds.
+//! QEMU, which this program holds. It also makes QEMU listen on a TCP
+//! port for the commands of its monitor.
 
 use std::io::Read;
 use std::io::Write;
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::Child;
 use std::process::ChildStdin;
@@ -33,6 +36,13 @@ const EXPECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The OS takes one byte from the serial port every 20 ms.
 const SERIAL_INTERVAL: Duration = Duration::from_millis(50);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Where scripts/launch_qemu.sh makes QEMU listen for the commands of
+/// its monitor.
+const MONITOR_ADDR: &str = "127.0.0.1:2345";
+/// What the monitor prints when it is ready for the next command.
+const MONITOR_PROMPT: &[u8] = b"(qemu) ";
+/// How long the monitor may take to run one command.
+const MONITOR_TIMEOUT: Duration = Duration::from_secs(5);
 /// Ctrl-A and then x in its standard input tells QEMU to quit.
 const QUIT_QEMU: &[u8] = b"\x01x";
 
@@ -56,6 +66,20 @@ impl Output {
             .position(|w| w == text)
             .map(|at| from + at + text.len())
     }
+}
+
+/// Reads what the monitor prints up to its next prompt.
+fn read_to_prompt(monitor: &mut TcpStream) -> Result<String> {
+    let mut reply = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !reply.ends_with(MONITOR_PROMPT) {
+        match monitor.read(&mut buf) {
+            Ok(n) if n > 0 => reply.extend(&buf[..n]),
+            _ => return Err("the monitor does not answer".to_string()),
+        }
+    }
+    reply.truncate(reply.len() - MONITOR_PROMPT.len());
+    Ok(String::from_utf8_lossy(&reply).to_string())
 }
 
 /// The OS, running in QEMU.
@@ -160,6 +184,23 @@ impl Os {
             drop(output);
             sleep(POLL_INTERVAL);
         }
+    }
+    /// Runs a command of the monitor of QEMU and returns what the
+    /// monitor printed for it.
+    pub fn monitor(&self, command: &str) -> Result<String> {
+        let failed = |e| format!("monitor: {command}: {e}");
+        let mut monitor = TcpStream::connect(MONITOR_ADDR).map_err(failed)?;
+        monitor
+            .set_read_timeout(Some(MONITOR_TIMEOUT))
+            .map_err(failed)?;
+        // The monitor greets, echoes the command, then prints its reply.
+        read_to_prompt(&mut monitor)?;
+        monitor
+            .write_all(format!("{command}\n").as_bytes())
+            .map_err(failed)?;
+        let reply = read_to_prompt(&mut monitor)?;
+        let reply = reply.split_once('\n').map_or("", |(_, rest)| rest);
+        Ok(reply.trim().to_string())
     }
     /// Sends `text` to the serial port of the OS, byte by byte.
     pub fn send_to_serial(&mut self, text: &str) -> Result<()> {
