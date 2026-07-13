@@ -8,6 +8,7 @@ use crate::graphics::Bitmap;
 use crate::hpet::set_global_hpet;
 use crate::hpet::Hpet;
 use crate::info;
+use crate::mutex::Mutex;
 use crate::pci::Pci;
 use crate::stack::os_stack_guard_page;
 use crate::uefi::exit_from_efi_boot_services;
@@ -24,6 +25,8 @@ use crate::x86::PML4;
 use alloc::boxed::Box;
 use core::cmp::max;
 
+pub static EFI_MEMORY_MAP: Mutex<Option<MemoryMapHolder>> = Mutex::new(None);
+
 pub fn init_basic_runtime(
     image_handle: EfiHandle,
     efi_system_table: &EfiSystemTable,
@@ -35,7 +38,19 @@ pub fn init_basic_runtime(
         &mut memory_map,
     );
     ALLOCATOR.init_with_mmap(&memory_map);
+    *EFI_MEMORY_MAP.lock() = Some(memory_map.clone());
     memory_map
+}
+
+#[test_case]
+fn memory_map_is_kept_for_later_use() {
+    // The tests start after init_basic_runtime() has run.
+    let memory_map = EFI_MEMORY_MAP.lock();
+    let memory_map = memory_map.as_ref().expect("EFI_MEMORY_MAP is not set");
+    // The memory that the allocator hands out is in the map.
+    assert!(memory_map
+        .iter()
+        .any(|e| e.memory_type() == CONVENTIONAL_MEMORY));
 }
 
 pub fn init_paging(memory_map: &MemoryMapHolder) {
