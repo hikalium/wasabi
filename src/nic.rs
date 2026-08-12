@@ -3,10 +3,14 @@ extern crate alloc;
 use crate::arp::ArpPacket;
 use crate::cui::Console;
 use crate::dhcp::DhcpPacket;
+use crate::dhcp::DHCP_OPT_MESSAGE_TYPE;
+use crate::dhcp::DHCP_OPT_MESSAGE_TYPE_ACK;
 use crate::dhcp::DHCP_OPT_MESSAGE_TYPE_END;
+use crate::dhcp::DHCP_OPT_MESSAGE_TYPE_OFFER;
 use crate::dhcp::DHCP_OPT_MESSAGE_TYPE_PADDING;
 use crate::dhcp::DHCP_OPT_NETMASK;
 use crate::dhcp::DHCP_OPT_ROUTER;
+use crate::dhcp::DHCP_OPT_SERVER_ID;
 use crate::eth::EthernetAddr;
 use crate::executor::sleep;
 use crate::executor::spawn_global;
@@ -557,10 +561,11 @@ impl UsbNcmDriver {
             }
         }
     }
-    /// Broadcast DHCP DISCOVERs until we are granted an address. Once
-    /// `handle_dhcp_rx` records a lease we stop asking. Kept deliberately
-    /// small: we accept the first BOOTREPLY's `yiaddr` instead of running
-    /// the full DISCOVER/OFFER/REQUEST/ACK handshake.
+    /// Broadcast DHCP DISCOVERs until we are granted an address.
+    /// `handle_dhcp_rx` answers the OFFER with a REQUEST, and once its
+    /// ACK records a lease we stop asking. Retransmitting the DISCOVER
+    /// while the handshake is in flight is how we recover from a lost
+    /// OFFER or a server that refuses the address we requested.
     async fn poll_dhcp(our_mac: EthernetAddr) -> Result<()> {
         loop {
             if has_ip() {
@@ -576,10 +581,11 @@ impl UsbNcmDriver {
             sleep(Duration::from_secs(2)).await;
         }
     }
-    /// Handle an inbound UDP frame that may be a DHCP reply. On a valid
-    /// BOOTREPLY we adopt the offered `yiaddr` as our address and record
-    /// the netmask/router options. Returns a gratuitous ARP to announce
-    /// the freshly-leased address, or `None` when there is nothing new.
+    /// Handle an inbound UDP frame that may be a DHCP reply. An OFFER is
+    /// answered with a REQUEST for the offered `yiaddr`; an ACK makes
+    /// that address ours. Returns the frame to send back — the REQUEST,
+    /// or a gratuitous ARP announcing the freshly-leased address — or
+    /// `None` when there is nothing to send.
     fn handle_dhcp_rx(frame: &[u8], our_mac: EthernetAddr) -> Option<Vec<u8>> {
         let need = core::mem::size_of::<DhcpPacket>();
         if frame.len() < need {
@@ -593,15 +599,15 @@ impl UsbNcmDriver {
         if yiaddr == IpV4Addr::new([0, 0, 0, 0]) {
             return None;
         }
-        let is_new = our_ip() != yiaddr;
-        set_our_ip(yiaddr);
-        if is_new {
-            info!("DHCP: assigned IP {yiaddr}");
-        }
-        // Walk the option field (after the fixed 282-byte header) for
-        // the subnet mask and default router. Options are
-        // type/length/value, with single-byte PAD (0) and END (255).
+        // Walk the option field (after the fixed 282-byte header) for the
+        // message type, the server that sent it, the subnet mask and the
+        // default router. Options are type/length/value, with single-byte
+        // PAD (0) and END (255).
         let opts = &frame[need..];
+        let mut msg_type = None;
+        let mut server_id = None;
+        let mut netmask = None;
+        let mut router = None;
         let mut i = 0;
         while i < opts.len() {
             let op = opts[i];
@@ -619,24 +625,68 @@ impl UsbNcmDriver {
             }
             let data = &opts[data_start..data_start + len];
             match op {
+                DHCP_OPT_MESSAGE_TYPE if len >= 1 => msg_type = Some(data[0]),
+                DHCP_OPT_SERVER_ID if len >= 4 => {
+                    server_id = Some(IpV4Addr::new([
+                        data[0], data[1], data[2], data[3],
+                    ]))
+                }
                 DHCP_OPT_NETMASK if len >= 4 => {
-                    let m = IpV4Addr::new([data[0], data[1], data[2], data[3]]);
-                    info!("DHCP: netmask {m}");
-                    *NETMASK.lock() = Some(m);
+                    netmask = Some(IpV4Addr::new([
+                        data[0], data[1], data[2], data[3],
+                    ]))
                 }
                 DHCP_OPT_ROUTER if len >= 4 => {
-                    let r = IpV4Addr::new([data[0], data[1], data[2], data[3]]);
-                    info!("DHCP: router {r}");
-                    *ROUTER.lock() = Some(r);
+                    router = Some(IpV4Addr::new([
+                        data[0], data[1], data[2], data[3],
+                    ]))
                 }
                 _ => {}
             }
             i = data_start + len;
         }
-        if is_new {
-            Some(ArpPacket::gratuitous(our_mac, yiaddr).as_slice().to_vec())
-        } else {
-            None
+        // A reply carrying no message type at all is a plain BOOTP one,
+        // which has no handshake to continue: take it as final.
+        match msg_type.unwrap_or(DHCP_OPT_MESSAGE_TYPE_ACK) {
+            DHCP_OPT_MESSAGE_TYPE_OFFER => {
+                let Some(server) = server_id else {
+                    warn!("DHCP: OFFER of {yiaddr} without a server id");
+                    return None;
+                };
+                info!("DHCP: offered {yiaddr} by {server}, requesting it");
+                match DhcpPacket::request(our_mac, yiaddr, server) {
+                    Ok(req) => Some(req),
+                    Err(e) => {
+                        warn!("DHCP: failed to build REQUEST: {e:?}");
+                        None
+                    }
+                }
+            }
+            DHCP_OPT_MESSAGE_TYPE_ACK => {
+                let is_new = our_ip() != yiaddr;
+                set_our_ip(yiaddr);
+                if is_new {
+                    info!("DHCP: assigned IP {yiaddr}");
+                }
+                if let Some(m) = netmask {
+                    info!("DHCP: netmask {m}");
+                    *NETMASK.lock() = Some(m);
+                }
+                if let Some(r) = router {
+                    info!("DHCP: router {r}");
+                    *ROUTER.lock() = Some(r);
+                }
+                if is_new {
+                    Some(
+                        ArpPacket::gratuitous(our_mac, yiaddr)
+                            .as_slice()
+                            .to_vec(),
+                    )
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
     async fn poll_tcp_tx(our_mac: EthernetAddr) -> Result<()> {
@@ -1048,22 +1098,45 @@ mod tests {
     }
 
     #[test_case]
-    fn handle_dhcp_rx_takes_the_address_in_the_reply() {
-        let request = DhcpPacket::discover(OUR_MAC_IN_TESTS).unwrap();
+    fn handle_dhcp_rx_answers_an_offer_with_a_request() {
+        let discover = DhcpPacket::discover(OUR_MAC_IN_TESTS).unwrap();
         let ip = IpV4Addr::new([10, 0, 2, 15]);
-        // Subnet mask (1) and router (3), 4 bytes each. Then END (255).
-        let options = [1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2, 255];
-        let reply = dhcp_reply(&request, ip, &options);
+        let server = IpV4Addr::new([10, 0, 2, 2]);
+        // Message type (53), 1 byte: OFFER (2). Server identifier (54),
+        // 4 bytes. Then END (255).
+        let options = [53, 1, 2, 54, 4, 10, 0, 2, 2, 255];
+        let offer = dhcp_reply(&discover, ip, &options);
+        let reply = UsbNcmDriver::handle_dhcp_rx(&offer, OUR_MAC_IN_TESTS);
+        let request = DhcpPacket::request(OUR_MAC_IN_TESTS, ip, server);
+        assert_eq!(reply, Some(request.unwrap()));
+        // The address is not ours until the server acknowledges it.
         assert!(!has_ip());
-        let announce = UsbNcmDriver::handle_dhcp_rx(&reply, OUR_MAC_IN_TESTS);
+        // An OFFER that does not name its server cannot be answered.
+        let offer = dhcp_reply(&discover, ip, &[53, 1, 2, 255]);
+        let reply = UsbNcmDriver::handle_dhcp_rx(&offer, OUR_MAC_IN_TESTS);
+        assert_eq!(reply, None);
+    }
+
+    #[test_case]
+    fn handle_dhcp_rx_takes_the_address_when_the_server_acks() {
+        let ip = IpV4Addr::new([10, 0, 2, 15]);
+        let server = IpV4Addr::new([10, 0, 2, 2]);
+        let request = DhcpPacket::request(OUR_MAC_IN_TESTS, ip, server);
+        let mut options = vec![53, 1, 5]; // Message type: ACK
+        options.extend([1, 4, 255, 255, 255, 0]); // Subnet mask
+        options.extend([3, 4, 10, 0, 2, 2]); // Router
+        options.push(255); // END
+        let ack = dhcp_reply(&request.unwrap(), ip, &options);
+        assert!(!has_ip());
+        let announce = UsbNcmDriver::handle_dhcp_rx(&ack, OUR_MAC_IN_TESTS);
         assert_eq!(our_ip(), ip);
-        assert_eq!(*NETMASK.lock(), Some(IpV4Addr::new([255, 255, 255, 0])));
-        assert_eq!(*ROUTER.lock(), Some(IpV4Addr::new([10, 0, 2, 2])));
+        assert_eq!(netmask(), Some(IpV4Addr::new([255, 255, 255, 0])));
+        assert_eq!(router(), Some(server));
         // The frame to send tells the hosts on the link our new address.
         let arp = ArpPacket::gratuitous(OUR_MAC_IN_TESTS, ip);
         assert_eq!(announce, Some(arp.as_slice().to_vec()));
-        // The same reply again brings nothing new to tell.
-        let announce = UsbNcmDriver::handle_dhcp_rx(&reply, OUR_MAC_IN_TESTS);
+        // The same ACK again brings nothing new to tell.
+        let announce = UsbNcmDriver::handle_dhcp_rx(&ack, OUR_MAC_IN_TESTS);
         assert_eq!(announce, None);
         forget_the_lease();
     }
