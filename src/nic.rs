@@ -559,17 +559,16 @@ impl UsbNcmDriver {
     }
     /// Broadcast DHCP DISCOVERs until we are granted an address. Once
     /// `handle_dhcp_rx` records a lease we stop asking. Kept deliberately
-    /// small: like upstream wasabi we accept the first BOOTREPLY's
-    /// `yiaddr` instead of running the full
-    /// DISCOVER/OFFER/REQUEST/ACK handshake, which slirp accepts.
+    /// small: we accept the first BOOTREPLY's `yiaddr` instead of running
+    /// the full DISCOVER/OFFER/REQUEST/ACK handshake.
     async fn poll_dhcp(our_mac: EthernetAddr) -> Result<()> {
         loop {
             if has_ip() {
                 return Ok(());
             }
-            match DhcpPacket::request(our_mac) {
+            match DhcpPacket::discover(our_mac) {
                 Ok(req) => {
-                    enqueue_tx_frame(req.as_slice().to_vec());
+                    enqueue_tx_frame(req);
                     info!("DHCP: sent DISCOVER (no lease yet)");
                 }
                 Err(e) => warn!("DHCP: failed to build DISCOVER: {e:?}"),
@@ -1065,11 +1064,11 @@ mod tests {
 
     #[test_case]
     fn handle_dhcp_rx_takes_the_address_in_the_reply() {
-        let request = DhcpPacket::request(OUR_MAC_IN_TESTS).unwrap();
+        let request = DhcpPacket::discover(OUR_MAC_IN_TESTS).unwrap();
         let ip = IpV4Addr::new([10, 0, 2, 15]);
         // Subnet mask (1) and router (3), 4 bytes each. Then END (255).
         let options = [1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2, 255];
-        let reply = dhcp_reply(request.as_slice(), ip, &options);
+        let reply = dhcp_reply(&request, ip, &options);
         assert!(!has_ip());
         let announce = UsbNcmDriver::handle_dhcp_rx(&reply, OUR_MAC_IN_TESTS);
         assert_eq!(our_ip(), ip);
@@ -1087,9 +1086,9 @@ mod tests {
     #[test_case]
     fn handle_dhcp_rx_ignores_the_reply_to_another_client() {
         let other = EthernetAddr::new([0x02, 0, 0, 0, 0, 0x99]);
-        let request = DhcpPacket::request(other).unwrap();
+        let request = DhcpPacket::discover(other).unwrap();
         let ip = IpV4Addr::new([10, 0, 2, 16]);
-        let reply = dhcp_reply(request.as_slice(), ip, &[255]);
+        let reply = dhcp_reply(&request, ip, &[255]);
         let announce = UsbNcmDriver::handle_dhcp_rx(&reply, OUR_MAC_IN_TESTS);
         assert_eq!(announce, None);
         assert!(!has_ip());
