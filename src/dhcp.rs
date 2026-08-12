@@ -22,14 +22,19 @@ pub const DHCP_OPT_NETMASK: u8 = 1;
 pub const DHCP_OPT_ROUTER: u8 = 3;
 // 3.8. Domain Name Server Option (len = 4 * n where n >= 1)
 pub const DHCP_OPT_DNS: u8 = 6;
+// 9.1. Requested IP Address (len = 4)
+pub const DHCP_OPT_REQUESTED_IP: u8 = 50;
 // 9.6. DHCP Message Type (len = 1)
 pub const DHCP_OPT_MESSAGE_TYPE: u8 = 53;
+// 9.7. Server Identifier (len = 4)
+pub const DHCP_OPT_SERVER_ID: u8 = 54;
 // Fixed length (1-byte) options
 pub const DHCP_OPT_MESSAGE_TYPE_PADDING: u8 = 0;
 pub const DHCP_OPT_MESSAGE_TYPE_END: u8 = 255;
 // Variable length ((2 + len) bytes) options
 pub const DHCP_OPT_MESSAGE_TYPE_DISCOVER: u8 = 1;
 pub const DHCP_OPT_MESSAGE_TYPE_OFFER: u8 = 2;
+pub const DHCP_OPT_MESSAGE_TYPE_REQUEST: u8 = 3;
 pub const DHCP_OPT_MESSAGE_TYPE_ACK: u8 = 5;
 
 // https://datatracker.ietf.org/doc/html/rfc2131#section-2
@@ -147,6 +152,38 @@ impl DhcpPacket {
             ],
         )
     }
+    /// DHCPREQUEST: ask `server_id` to commit `requested_ip`, the address
+    /// it put in the yiaddr of its OFFER. An offer is not a lease until
+    /// the server acks this.
+    pub fn request(
+        src_eth_addr: EthernetAddr,
+        requested_ip: IpV4Addr,
+        server_id: IpV4Addr,
+    ) -> Result<Vec<u8>> {
+        let ip = requested_ip.bytes();
+        let sid = server_id.bytes();
+        Self::build(
+            src_eth_addr,
+            &[
+                DHCP_OPT_MESSAGE_TYPE,
+                1,
+                DHCP_OPT_MESSAGE_TYPE_REQUEST,
+                DHCP_OPT_REQUESTED_IP,
+                4,
+                ip[0],
+                ip[1],
+                ip[2],
+                ip[3],
+                DHCP_OPT_SERVER_ID,
+                4,
+                sid[0],
+                sid[1],
+                sid[2],
+                sid[3],
+                DHCP_OPT_MESSAGE_TYPE_END,
+            ],
+        )
+    }
 }
 impl Default for DhcpPacket {
     fn default() -> Self {
@@ -184,5 +221,48 @@ mod tests {
         let mut request = reply(DHCP_XID, OUR_MAC);
         request.op = DHCP_OP_BOOTREQUEST;
         assert!(!request.is_reply_to(OUR_MAC));
+    }
+
+    // The DHCP message that a frame from discover() or request() carries,
+    // and the option field after it.
+    fn parse(frame: &[u8]) -> (DhcpPacket, &[u8]) {
+        let fixed = size_of::<DhcpPacket>();
+        let message = DhcpPacket::copy_from_slice(&frame[..fixed]).unwrap();
+        (message, &frame[fixed..])
+    }
+
+    #[test_case]
+    fn discover_is_a_broadcast_request_with_our_xid_and_address() {
+        let frame = DhcpPacket::discover(OUR_MAC).unwrap();
+        let (p, options) = parse(&frame);
+        assert!(p.udp.ip.eth.dst() == EthernetAddr::broadcast());
+        assert_eq!(p.udp.src_port(), UDP_PORT_DHCP_CLIENT);
+        assert_eq!(p.udp.dst_port(), UDP_PORT_DHCP_SERVER);
+        assert_eq!(p.op, DHCP_OP_BOOTREQUEST);
+        assert_eq!({ p.xid }, DHCP_XID);
+        assert!(p.chaddr == OUR_MAC);
+        assert_eq!(p.cookie, [99, 130, 83, 99]);
+        // Message type (53), 1 byte: DISCOVER (1). Then END (255).
+        assert_eq!(options, [53, 1, 1, 255]);
+        // The UDP length covers the UDP header (8 bytes), the fixed part
+        // of the message (240 bytes) and the options.
+        assert_eq!(p.udp.data_size(), 8 + 240 + options.len());
+    }
+
+    #[test_case]
+    fn request_names_the_offered_address_and_the_server() {
+        let offered = IpV4Addr::new([10, 0, 2, 15]);
+        let server = IpV4Addr::new([10, 0, 2, 2]);
+        let frame = DhcpPacket::request(OUR_MAC, offered, server).unwrap();
+        let (p, options) = parse(&frame);
+        assert_eq!(p.op, DHCP_OP_BOOTREQUEST);
+        assert_eq!({ p.xid }, DHCP_XID);
+        assert!(p.chaddr == OUR_MAC);
+        // Message type (53): REQUEST (3). Requested address (50) and
+        // server identifier (54), 4 bytes each. Then END (255).
+        assert_eq!(
+            options,
+            [53, 1, 3, 50, 4, 10, 0, 2, 15, 54, 4, 10, 0, 2, 2, 255]
+        );
     }
 }
