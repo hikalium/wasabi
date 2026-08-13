@@ -31,6 +31,7 @@ use crate::print::hexdump_bytes;
 use crate::result::Result;
 use crate::slice::Sliceable;
 use crate::tcp::TcpSocket;
+use crate::tcp::TcpSocketState;
 use crate::tcp::TCP_CLIENT_SOCKET;
 use crate::tcp::TCP_SOCKETS;
 use crate::udp::UdpPacket;
@@ -804,14 +805,24 @@ impl UsbNcmDriver {
         }
 
         let mut ansi = Ansi::Normal;
+        let mut was_connected = false;
         loop {
             let b = match sock.pop_rx_byte() {
                 Some(b) => b,
                 None => {
+                    // When the connection drops, abandon the state of
+                    // the escape decoder so the next client does not
+                    // start in the middle of a sequence.
+                    let connected = sock.state() == TcpSocketState::Established;
+                    if was_connected && !connected {
+                        ansi = Ansi::Normal;
+                    }
+                    was_connected = connected;
                     yield_execution().await;
                     continue;
                 }
             };
+            was_connected = true;
             ansi = match ansi {
                 Ansi::Normal => {
                     if b == 0x1B {
