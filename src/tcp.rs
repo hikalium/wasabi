@@ -27,6 +27,18 @@ const TCP_RTO: Duration = Duration::from_millis(500);
 // host stays out of autosuspend (default ~2s on Linux).
 const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_millis(1000);
 
+// How long we keep a connection without receiving anything from the
+// peer. A peer that is alive answers each keepalive probe, so this
+// much silence means that it is gone: a client that crashed in
+// Established, a handshake that was never completed in SynReceived,
+// or a last ACK that never arrived in LastAck. Without this, such a
+// connection would keep the socket forever and nobody else could
+// connect. RFC 9293 §3.8.3 has a TCP give up when its retransmissions
+// have stayed unanswered for a time that should be 100 seconds or
+// more. We do not count them and wait much shorter, because there is
+// only one socket.
+const TCP_IDLE_TIMEOUT: Duration = Duration::from_millis(5000);
+
 // Conservative MSS for an Ethernet/IPv4 link without IP options:
 // 1500 (MTU) - 20 (IP) - 20 (TCP) = 1460. We don't do IP fragmentation,
 // so segments larger than this would be dropped at the NIC anyway.
@@ -166,6 +178,27 @@ struct TcpSocketInner {
     last_tx_at: Option<Duration>,
     // Updated on every rx and every tx; drives the keepalive timer.
     last_active_at: Option<Duration>,
+    // Updated on rx only; `poll_tx` gives up on the peer when this
+    // gets older than TCP_IDLE_TIMEOUT.
+    last_rx_at: Option<Duration>,
+}
+
+impl TcpSocketInner {
+    /// Forget the current peer and go back to Listen, so that the
+    /// next SYN can be accepted.
+    fn reset_to_listen(&mut self) {
+        self.state = TcpSocketState::Listen;
+        self.peer_mac = EthernetAddr::zero();
+        self.peer_ip = IpV4Addr::new([0, 0, 0, 0]);
+        self.peer_port = 0;
+        self.last_seq_to_ack = 0;
+        self.rx_data.clear();
+        self.send_buffer.clear();
+        self.unacked_len = 0;
+        self.last_tx_at = None;
+        self.last_active_at = None;
+        self.last_rx_at = None;
+    }
 }
 
 pub struct TcpSocket {
@@ -195,6 +228,7 @@ impl TcpSocket {
                 unacked_len: 0,
                 last_tx_at: None,
                 last_active_at: None,
+                last_rx_at: None,
             }),
         }
     }
@@ -253,21 +287,14 @@ impl TcpSocket {
 
         let mut inner = self.inner.lock();
         inner.last_active_at = Some(now);
+        inner.last_rx_at = Some(now);
 
         // RST teardown: if the peer reset us at any point, drop straight
         // back to Listen so the next SYN can be accepted. Without this
         // the socket can wedge in Established forever after a peer
         // crash or middlebox reset.
         if in_tcp.is_rst() {
-            inner.state = TcpSocketState::Listen;
-            inner.peer_mac = EthernetAddr::zero();
-            inner.peer_ip = IpV4Addr::new([0, 0, 0, 0]);
-            inner.peer_port = 0;
-            inner.last_seq_to_ack = 0;
-            inner.rx_data.clear();
-            inner.send_buffer.clear();
-            inner.unacked_len = 0;
-            inner.last_tx_at = None;
+            inner.reset_to_listen();
             return None;
         }
 
@@ -346,15 +373,7 @@ impl TcpSocket {
             }
             TcpSocketState::LastAck => {
                 if in_tcp.is_ack() {
-                    inner.state = TcpSocketState::Listen;
-                    inner.peer_mac = EthernetAddr::zero();
-                    inner.peer_ip = IpV4Addr::new([0, 0, 0, 0]);
-                    inner.peer_port = 0;
-                    inner.last_seq_to_ack = 0;
-                    inner.rx_data.clear();
-                    inner.send_buffer.clear();
-                    inner.unacked_len = 0;
-                    inner.last_tx_at = None;
+                    inner.reset_to_listen();
                 }
                 return None;
             }
@@ -396,6 +415,21 @@ impl TcpSocket {
         now: Duration,
     ) -> Option<Vec<u8>> {
         let mut inner = self.inner.lock();
+        if inner.state == TcpSocketState::Listen {
+            return None;
+        }
+
+        // A peer that is alive answers each keepalive probe. When
+        // nothing has arrived for TCP_IDLE_TIMEOUT, nobody is there
+        // any more: go back to Listen, so that another client can
+        // connect. This also frees a socket in SynReceived whose
+        // handshake was never completed, and one in LastAck whose
+        // last ACK never came.
+        let last_rx = inner.last_rx_at.unwrap_or(Duration::ZERO);
+        if now.saturating_sub(last_rx) >= TCP_IDLE_TIMEOUT {
+            inner.reset_to_listen();
+            return None;
+        }
         if inner.state != TcpSocketState::Established {
             return None;
         }
@@ -1054,6 +1088,80 @@ mod tests {
         );
         sock.handle_rx(&ack, OUR_MAC, OUR_IP, Duration::ZERO);
         assert_eq!(sock.state(), TcpSocketState::Listen);
+    }
+
+    #[test_case]
+    fn poll_tx_returns_to_listen_when_the_peer_stays_silent() {
+        let (sock, _) = established_socket();
+        // Nothing has arrived since the handshake at t=0. Before
+        // TCP_IDLE_TIMEOUT has passed, we only send keepalive probes.
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(1500))
+            .is_some());
+        assert_eq!(sock.state(), TcpSocketState::Established);
+        // After TCP_IDLE_TIMEOUT without any segment, we take the
+        // peer for gone and the socket returns to Listen.
+        assert!(sock.poll_tx(OUR_MAC, OUR_IP, TCP_IDLE_TIMEOUT).is_none());
+        assert_eq!(sock.state(), TcpSocketState::Listen);
+    }
+
+    #[test_case]
+    fn poll_tx_counts_the_silence_from_the_last_segment() {
+        let (sock, client_seq) = established_socket();
+        // A segment from the peer arrives at t=4s.
+        let seg = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            client_seq,
+            Some(0),
+            false,
+            false,
+            b"x",
+        );
+        sock.handle_rx(&seg, OUR_MAC, OUR_IP, Duration::from_millis(4000));
+        // At t=8s the peer has been silent for 4s: still connected.
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(8000))
+            .is_some());
+        assert_eq!(sock.state(), TcpSocketState::Established);
+        // At t=9s it has been silent for 5s: back to Listen.
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(9000))
+            .is_none());
+        assert_eq!(sock.state(), TcpSocketState::Listen);
+    }
+
+    #[test_case]
+    fn poll_tx_frees_a_socket_whose_handshake_was_not_completed() {
+        let sock = TcpSocket::new_server(23);
+        let syn = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            5000,
+            None,
+            true,
+            false,
+            &[],
+        );
+        sock.handle_rx(&syn, OUR_MAC, OUR_IP, Duration::ZERO);
+        assert_eq!(sock.state(), TcpSocketState::SynReceived);
+        // The ACK that completes the handshake never arrives, as when
+        // our SYN+ACK was lost and the client gave up.
+        assert!(sock.poll_tx(OUR_MAC, OUR_IP, TCP_IDLE_TIMEOUT).is_none());
+        assert_eq!(sock.state(), TcpSocketState::Listen);
+        // The socket accepts a new connection.
+        let reply = sock
+            .handle_rx(&syn, OUR_MAC, OUR_IP, TCP_IDLE_TIMEOUT)
+            .unwrap();
+        assert!(parse_reply(&reply).is_syn());
     }
 
     #[test_case]
