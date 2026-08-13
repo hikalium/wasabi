@@ -29,8 +29,9 @@ use crate::ncm;
 use crate::print::hexdump_bytes;
 use crate::result::Result;
 use crate::slice::Sliceable;
+use crate::tcp::TcpSocket;
 use crate::tcp::TCP_CLIENT_SOCKET;
-use crate::tcp::TCP_SOCKET;
+use crate::tcp::TCP_SOCKETS;
 use crate::udp::UdpPacket;
 use crate::usb;
 use crate::usb::descriptors_under_config;
@@ -492,18 +493,23 @@ impl UsbNcmDriver {
                             }
                         } else if ip.protocol() == IpV4Protocol::tcp() {
                             let now = crate::hpet::global_timestamp();
-                            // Offer the segment to both sockets: each
-                            // one takes only what is addressed to its
-                            // own local port.
-                            for sock in [&TCP_SOCKET, &TCP_CLIENT_SOCKET] {
-                                if let Some(reply) = sock.handle_rx(
-                                    frame,
-                                    our_mac,
-                                    our_ip(),
-                                    now,
-                                ) {
-                                    replies.push(reply);
-                                }
+                            if let Some(reply) = crate::tcp::handle_frame(
+                                frame,
+                                our_mac,
+                                our_ip(),
+                                now,
+                            ) {
+                                replies.push(reply);
+                            }
+                            // The client socket takes only what comes to
+                            // its own local port.
+                            if let Some(reply) = TCP_CLIENT_SOCKET.handle_rx(
+                                frame,
+                                our_mac,
+                                our_ip(),
+                                now,
+                            ) {
+                                replies.push(reply);
                             }
                         }
                     }
@@ -747,7 +753,7 @@ impl UsbNcmDriver {
     async fn poll_tcp_tx(our_mac: EthernetAddr) -> Result<()> {
         loop {
             let now = crate::hpet::global_timestamp();
-            for sock in [&TCP_SOCKET, &TCP_CLIENT_SOCKET] {
+            for sock in TCP_SOCKETS.iter().chain([&TCP_CLIENT_SOCKET]) {
                 if let Some(frame) = sock.poll_tx(our_mac, our_ip(), now) {
                     enqueue_tx_frame(frame);
                 }
@@ -755,11 +761,12 @@ impl UsbNcmDriver {
             sleep(Duration::from_millis(20)).await;
         }
     }
-    /// Drive a Console from bytes the TCP peer types. The Console's
-    /// `print!` calls are picked up by the TcpMirror tee in print.rs,
-    /// so output reaches the remote without any explicit forwarding
-    /// here.
-    async fn drive_remote_console() -> Result<()> {
+    /// Drive a Console from bytes the peer on `sock` types; one of
+    /// these tasks runs per socket in TCP_SOCKETS, so each client gets
+    /// its own Console. The Console's `print!` calls are picked up by
+    /// the TcpMirror tee in print.rs, so output reaches the remotes
+    /// without any explicit forwarding here.
+    async fn drive_remote_console(sock: &'static TcpSocket) -> Result<()> {
         // Three-state ANSI escape decoder for the cursor keys: a
         // terminal emits `ESC [ A` for Up, `ESC [ B` for Down, etc.
         // Without this the literal 'A' would slip through as input
@@ -786,7 +793,7 @@ impl UsbNcmDriver {
         let mut console = Console::default();
         let mut ansi = Ansi::Normal;
         loop {
-            let b = match TCP_SOCKET.pop_rx_byte() {
+            let b = match sock.pop_rx_byte() {
                 Some(b) => b,
                 None => {
                     yield_execution().await;
@@ -1087,7 +1094,9 @@ impl UsbNcmDriver {
         ));
         spawn_global(Self::poll_dhcp(our_mac));
         spawn_global(Self::poll_tcp_tx(our_mac));
-        spawn_global(Self::drive_remote_console());
+        for sock in TCP_SOCKETS.iter() {
+            spawn_global(Self::drive_remote_console(sock));
+        }
         Ok(())
     }
 }
