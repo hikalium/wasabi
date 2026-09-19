@@ -27,6 +27,10 @@ pub type Dictionary = &'static str;
 // before every reading.
 const DICT: &str = include_str!("ime_dict.txt");
 
+// How long a dictionary word has to be, in kana, to be converted when
+// it comes after the first word of a phrase.
+const MIN_REST_WORD_CHARS: usize = 3;
+
 // A dictionary word found at the start of a reading, and the rest of
 // the reading (e.g. a particle) that follows it.
 struct DictionaryMatch<'a> {
@@ -158,6 +162,30 @@ impl InputMethodEditor {
             })
         })
     }
+    // Converts what follows the first word of a phrase: again the
+    // longest dictionary word at the start, first candidate, and so on.
+    // Only words of MIN_REST_WORD_CHARS kana or more count; anything
+    // shorter is most likely a particle or an inflection (の, です,
+    // した) and is kept as typed, kana by kana.
+    fn convert_rest(&self, mut rest: &str) -> String {
+        let mut out = String::new();
+        while let Some(c) = rest.chars().next() {
+            match self.longest_match(rest) {
+                Some(m)
+                    if rest[..rest.len() - m.suffix.len()].chars().count()
+                        >= MIN_REST_WORD_CHARS =>
+                {
+                    out += m.candidates.split(' ').next().unwrap_or("");
+                    rest = m.suffix;
+                }
+                _ => {
+                    out.push(c);
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+        out
+    }
     // The kana row (a, i, u, e, o) that a consonant spells. An empty
     // string means the row has no kana for that vowel.
     fn romaji_row2(c: char) -> Option<[&'static str; 5]> {
@@ -256,9 +284,10 @@ impl InputMethodEditor {
                     let mut candidates: Vec<String> = self
                         .longest_match(&reading)
                         .map(|m| {
+                            let rest = self.convert_rest(m.suffix);
                             m.candidates
                                 .split(' ')
-                                .map(|c| [c, m.suffix].concat())
+                                .map(|c| [c, rest.as_str()].concat())
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -791,4 +820,37 @@ fn dictionary_text_is_sorted_for_binary_search() {
                 && c.split(' ').all(|w| !w.is_empty())
         })
     }));
+}
+
+#[test_case]
+fn rest_of_the_reading_is_converted_too() {
+    let mut ime = new_test_ime();
+    for (typed, expected) in [("iikanji ", "良い感じ"), (" ", "言い感じ")]
+    {
+        assert_eq!(
+            type_text(&mut ime, typed),
+            InputEditResult::UpdatePendingString(expected.to_string()),
+            "{typed}"
+        );
+    }
+    let candidates = candidates_of(&ime);
+    assert_eq!(
+        candidates[candidates.len() - 2..],
+        ["いいかんじ", "イイカンジ"]
+    );
+}
+
+#[test_case]
+fn short_words_after_the_first_stay_as_typed() {
+    // した is 下 and も is 模 in the dictionary, but after a word two
+    // kana or fewer are more likely an inflection or a particle.
+    for (typed, expected) in [("kisyasita ", "貴社した"), ("kyoumo ", "今日も")]
+    {
+        let mut ime = new_test_ime();
+        assert_eq!(
+            type_text(&mut ime, typed),
+            InputEditResult::UpdatePendingString(expected.to_string()),
+            "{typed}"
+        );
+    }
 }
