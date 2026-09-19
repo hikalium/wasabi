@@ -1,10 +1,10 @@
 extern crate alloc;
 
 use crate::keyboard::KeyEvent;
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 #[derive(Default, PartialEq, Eq, Debug)]
 pub enum InputEditResult {
@@ -16,6 +16,10 @@ pub enum InputEditResult {
 // The kanji candidates for one reading, most likely first, separated
 // by spaces.
 pub type Candidates = &'static str;
+
+// Readings and their candidates, as in DICT. Readings and candidate
+// lists must be non-empty.
+pub type Dictionary = &'static str;
 
 // The dictionary text that imedict (tools/imedict) generates: one
 // line per reading, the reading (in kana), a tab and its candidates,
@@ -55,19 +59,15 @@ fn to_katakana(s: &str) -> String {
 pub struct InputMethodEditor {
     pending_string: String,
     conversion: Option<Conversion>,
-    // Reading (in kana) to its candidates. Keys and candidate lists
-    // must be non-empty.
-    dict: BTreeMap<&'static str, Candidates>,
+    dict: Dictionary,
 }
 
 impl InputMethodEditor {
-    // Loads the dictionary text into the map.
+    // Points at the dictionary text. It is used in place: with
+    // thousands of words, copying it into a map would make every
+    // Console take a second to create.
     pub fn init_dict(&mut self) {
-        for line in DICT.lines().filter(|l| !l.starts_with('#')) {
-            if let Some((reading, candidates)) = line.split_once('\t') {
-                self.dict.insert(reading, candidates);
-            }
-        }
+        self.dict = DICT;
     }
     pub fn boin_index(e: char) -> Option<usize> {
         match e {
@@ -113,23 +113,50 @@ impl InputMethodEditor {
             self.pending_string.clone(),
         ))
     }
+    // The candidates of a word, found by binary search over the lines
+    // of the dictionary text. lo and hi are always at line boundaries;
+    // the line around the middle byte is compared, and the half that
+    // cannot hold the word is dropped.
+    fn lookup(&self, word: &str) -> Option<Candidates> {
+        let bytes = self.dict.as_bytes();
+        let (mut lo, mut hi) = (0, bytes.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let start = bytes[lo..mid]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(lo, |i| lo + i + 1);
+            let end = bytes[mid..hi]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(hi, |i| mid + i);
+            let line = &self.dict[start..end];
+            let (reading, candidates) =
+                line.split_once('\t').unwrap_or((line, ""));
+            match reading.cmp(word) {
+                Ordering::Less => lo = end + 1,
+                Ordering::Greater => hi = start,
+                Ordering::Equal => return Some(candidates),
+            }
+        }
+        None
+    }
     // Finds the longest dictionary word that the reading begins with.
     // A phrase is a word plus whatever attaches to it, so the reading
-    // after the word is kept as the suffix.
+    // after the word is kept as the suffix. Each prefix of the reading,
+    // longest first, is looked up.
     fn longest_match<'a>(
         &self,
         reading: &'a str,
     ) -> Option<DictionaryMatch<'a>> {
-        self.dict
-            .iter()
-            .filter(|(word, _)| reading.starts_with(**word))
-            .max_by_key(|(word, _)| word.len())
-            .map(|(word, &candidates)| DictionaryMatch {
-                candidates,
-                // word.len() is a char boundary in reading, since
-                // reading starts with word.
-                suffix: &reading[word.len()..],
+        let ends = reading.char_indices().map(|(i, c)| i + c.len_utf8());
+        ends.rev().find_map(|end| {
+            let (word, suffix) = reading.split_at(end);
+            Some(DictionaryMatch {
+                candidates: self.lookup(word)?,
+                suffix,
             })
+        })
     }
     // The kana row (a, i, u, e, o) that a consonant spells. An empty
     // string means the row has no kana for that vowel.
@@ -551,7 +578,8 @@ fn weather_conversion() {
 
 #[test_case]
 fn unmatched_space_is_consumed_without_insertion() {
-    let mut ime = new_test_ime();
+    // Without a dictionary nothing can match.
+    let mut ime = InputMethodEditor::default();
     assert_eq!(
         type_text(&mut ime, "sora "),
         InputEditResult::UpdatePendingString("そら".to_string())
@@ -587,7 +615,8 @@ fn phrase_conversion_preserves_suffix() {
 fn longest_dictionary_prefix_wins() {
     let mut ime = new_test_ime();
     // A shorter word that is also a prefix of the reading must lose.
-    ime.dict.insert("きょ", "短");
+    let dict: Dictionary = "きょ\t短\nきょう\t今日\n";
+    ime.dict = dict;
     assert_eq!(
         type_text(&mut ime, "kyouno "),
         InputEditResult::UpdatePendingString("今日の".to_string())
@@ -596,9 +625,12 @@ fn longest_dictionary_prefix_wins() {
 
 #[test_case]
 fn longest_prefix_is_not_grammatical_analysis() {
-    // The suffix is not checked to be a particle or ending: あめりか
-    // becomes 雨りか. This pins down the extent of the method.
+    // The suffix is not checked to be a particle or ending: with a
+    // dictionary that knows あめ but not あめりか, あめりか becomes
+    // 雨りか. This pins down the extent of the method.
     let mut ime = new_test_ime();
+    let dict: Dictionary = "あめ\t雨\n";
+    ime.dict = dict;
     assert_eq!(
         type_text(&mut ime, "amerika "),
         InputEditResult::UpdatePendingString("雨りか".to_string())
@@ -742,4 +774,21 @@ fn stepping_candidates_wraps_both_ways() {
         ime.step_candidate(2),
         Some(InputEditResult::UpdatePendingString("記者".to_string()))
     );
+}
+
+#[test_case]
+fn dictionary_text_is_sorted_for_binary_search() {
+    let lines: Vec<&str> =
+        DICT.lines().filter(|l| !l.starts_with('#')).collect();
+    assert!(DICT.ends_with('\n'));
+    assert!(lines.windows(2).all(|pair| {
+        pair[0].split('\t').next() < pair[1].split('\t').next()
+    }));
+    assert!(lines.iter().all(|l| {
+        l.split_once('\t').is_some_and(|(r, c)| {
+            !r.is_empty()
+                && !c.is_empty()
+                && c.split(' ').all(|w| !w.is_empty())
+        })
+    }));
 }
