@@ -38,13 +38,14 @@ fn run() -> Result<()> {
     os.press_keys("uname\n")?;
     os.expect("WasabiOS 0.1.0")?;
     // The ime command turns the IME on. While it is on, the console
-    // turns romaji into kana as it comes.
+    // turns romaji into kana as it comes. The first Enter key settles
+    // the kana, and the second one runs the line.
     os.press_keys("ime on\n")?;
-    os.press_keys("wasabi\n")?;
+    os.press_keys("wasabi\n\n")?;
     os.expect("Unknown command: わさび\n")?;
     // The reboot command resets the machine, and the OS boots again.
     // r is the short name of the command.
-    os.press_keys("r\n")?;
+    os.press_keys("r\n\n")?;
     os.expect("Rebooting...")?;
     os.wait_for_boot()?;
     Ok(())
