@@ -13,8 +13,15 @@ pub enum InputEditResult {
     UpdatePendingString(String),
 }
 
-// The kanji candidates for one reading, most likely first.
-pub type Candidates = &'static [&'static str];
+// The kanji candidates for one reading, most likely first, separated
+// by spaces.
+pub type Candidates = &'static str;
+
+// The dictionary text that imedict (tools/imedict) generates: one
+// line per reading, the reading (in kana), a tab and its candidates,
+// sorted by reading. Lines starting with # are comments; they sort
+// before every reading.
+const DICT: &str = include_str!("ime_dict.txt");
 
 // A dictionary word found at the start of a reading, and the rest of
 // the reading (e.g. a particle) that follows it.
@@ -54,15 +61,13 @@ pub struct InputMethodEditor {
 }
 
 impl InputMethodEditor {
+    // Loads the dictionary text into the map.
     pub fn init_dict(&mut self) {
-        self.dict.insert("きょう", &["今日"]);
-        self.dict.insert("てんき", &["天気"]);
-        self.dict.insert("あめ", &["雨", "飴"]);
-        self.dict.insert("わたし", &["私"]);
-        self.dict.insert("なまえ", &["名前"]);
-        self.dict.insert("なかの", &["中野"]);
-        self.dict
-            .insert("きしゃ", &["貴社", "記者", "汽車", "帰社"]);
+        for line in DICT.lines().filter(|l| !l.starts_with('#')) {
+            if let Some((reading, candidates)) = line.split_once('\t') {
+                self.dict.insert(reading, candidates);
+            }
+        }
     }
     pub fn boin_index(e: char) -> Option<usize> {
         match e {
@@ -225,7 +230,7 @@ impl InputMethodEditor {
                         .longest_match(&reading)
                         .map(|m| {
                             m.candidates
-                                .iter()
+                                .split(' ')
                                 .map(|c| [c, m.suffix].concat())
                                 .collect()
                         })
@@ -582,7 +587,7 @@ fn phrase_conversion_preserves_suffix() {
 fn longest_dictionary_prefix_wins() {
     let mut ime = new_test_ime();
     // A shorter word that is also a prefix of the reading must lose.
-    ime.dict.insert("きょ", &["短"]);
+    ime.dict.insert("きょ", "短");
     assert_eq!(
         type_text(&mut ime, "kyouno "),
         InputEditResult::UpdatePendingString("今日の".to_string())
