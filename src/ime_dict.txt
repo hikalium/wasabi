@@ -1,0 +1,12 @@
+# The IME dictionary: a reading in hiragana, a tab, and its
+# candidates separated by spaces, most frequent first. One reading
+# per line, sorted by reading.
+# Generated from the manuscript by imedict (tools/imedict); do not
+# edit by hand.
+あめ	雨 飴
+きしゃ	貴社 記者 汽車 帰社
+きょう	今日
+てんき	天気
+なかの	中野
+なまえ	名前
+わたし	私
