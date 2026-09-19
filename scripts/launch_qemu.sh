@@ -45,6 +45,13 @@ else
   echo "Could not build tools/http_test_server; starting without it"
 fi
 
+# Open the gtk window only when there is a display to show it on, so
+# headless runs (CI, check.sh over ssh) keep QEMU's default display.
+DISPLAY_OPTS=()
+if [ -n "${DISPLAY}${WAYLAND_DISPLAY}" ]; then
+  DISPLAY_OPTS=(-display gtk,grab-on-hover=on)
+fi
+
 # The -qmp line below lets the tests that use the mouse tell QEMU to
 # move it (tests/common/mod.rs): QEMU listens for QMP commands on port
 # 2346 of this machine, where the OS can connect through the gateway of
@@ -53,6 +60,7 @@ fi
   -m 4G \
   -bios third_party/ovmf/RELEASEX64_OVMF.fd \
   -machine q35 \
+  "${DISPLAY_OPTS[@]}" \
   -drive format=raw,file=fat:rw:mnt \
   -monitor telnet:0.0.0.0:2345,server,nowait,logfile=log/qemu_monitor.txt \
   -qmp tcp:127.0.0.1:2346,server,nowait \
