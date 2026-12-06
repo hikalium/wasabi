@@ -44,6 +44,14 @@ const READING_TEMPLATES: &[&str] = &[
 
 const MAX_TITLE_CHARS: usize = 12;
 
+/// The credit the dictionary carries when it holds words from the
+/// dump, whose license (CC BY-SA) asks for it.
+pub const CREDIT: &str =
+    "# The table includes words and readings from the Japanese\n\
+     # Wiktionary (https://ja.wiktionary.org/) by its contributors,\n\
+     # and is available under CC BY-SA 4.0\n\
+     # (https://creativecommons.org/licenses/by-sa/4.0/).\n";
+
 /// All (reading, word) pairs found in the dump at `path` (`.xml` or
 /// `.xml.bz2`), each pair once.
 pub fn words(path: &Path) -> Result<Vec<(String, String)>> {

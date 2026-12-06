@@ -12,7 +12,7 @@
 //! they come after the manuscript's words in each candidate list, since
 //! nothing is known about how often they are used. See `wiktionary.rs`.
 //!
-//! Writes `src/ime_dict.rs` in the wasabi repository and appends every
+//! Writes `src/ime_dict.txt` in the wasabi repository and appends every
 //! kanji and katakana seen to `third_party/unifont/chars_to_include.txt`
 //! there. With `--bdf <unifont_jp.bdf>` it also regenerates
 //! `third_party/unifont/glyphs.txt` from that font (downloading it first
@@ -210,7 +210,7 @@ fn build_dict(counts: &Counts) -> BTreeMap<String, Vec<String>> {
     let mut ordered: Vec<_> = counts.iter().collect();
     ordered.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     for ((reading, surface), _) in ordered {
-        if surface.contains(['"', '\\']) {
+        if surface.contains([' ', '\t']) {
             continue;
         }
         let candidates = dict.entry(reading.clone()).or_default();
@@ -221,21 +221,18 @@ fn build_dict(counts: &Counts) -> BTreeMap<String, Vec<String>> {
     dict
 }
 
-fn render_dict(dict: &BTreeMap<String, Vec<String>>) -> String {
+fn render_dict(dict: &BTreeMap<String, Vec<String>>, credit: &str) -> String {
     let mut out = String::from(
-        "// The IME dictionary: readings in hiragana and their candidates,\n\
-         // most frequent first, sorted by reading.\n\
-         // Generated from the manuscript by imedict\n\
-         // (tools/imedict); do not edit by hand.\n\
-         #[rustfmt::skip]\n\
-         pub const DICT: &[(&str, &[&str])] = &[\n",
+        "# The IME dictionary: a reading in hiragana, a tab, and its\n\
+         # candidates separated by spaces, most frequent first. One reading\n\
+         # per line, sorted by reading for binary search.\n\
+         # Generated from the manuscript by imedict (tools/imedict); do not\n\
+         # edit by hand.\n",
     );
+    out += credit;
     for (reading, candidates) in dict {
-        let candidates: Vec<String> =
-            candidates.iter().map(|c| format!("\"{c}\"")).collect();
-        out += &format!("    (\"{reading}\", &[{}]),\n", candidates.join(", "));
+        out += &format!("{reading}\t{}\n", candidates.join(" "));
     }
-    out += "];\n";
     out
 }
 
@@ -287,8 +284,14 @@ fn main() -> Result<()> {
         }
     }
     let dict = build_dict(&counts);
-    let dict_rs = args.repo.join("src/ime_dict.rs");
-    fs::write(&dict_rs, render_dict(&dict))
+    let dict_rs = args.repo.join("src/ime_dict.txt");
+    // The words of Wiktionary come with its license.
+    let credit = if args.wiktionary.is_some() {
+        wiktionary::CREDIT
+    } else {
+        ""
+    };
+    fs::write(&dict_rs, render_dict(&dict, credit))
         .with_context(|| format!("writing {}", dict_rs.display()))?;
     let chars_txt = args.repo.join("third_party/unifont/chars_to_include.txt");
     let added = extend_glyph_list(&chars_txt, &texts, &dict)?;
