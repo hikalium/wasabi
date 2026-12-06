@@ -19,6 +19,20 @@ if [ -x "${BUNDLED_QEMU}" ]; then
   echo "Using bundled QEMU: ${BUNDLED_QEMU}"
 fi
 
+# Attach the simple HTTP server of tests/http_get.rs to the guest network:
+# QEMU runs it for every connection to 10.0.2.100:80. It is a program for
+# the host, so build it with the toolchain its own directory names, not
+# the one that cargo hands down to this runner. Without it the OS still
+# boots; only that test fails.
+NETDEV="user,id=usbnet0"
+if (cd tools/http_test_server && \
+    env -u RUSTUP_TOOLCHAIN -u CARGO cargo build --quiet --release); then
+  HTTP_TEST_SERVER="$(echo tools/http_test_server/target/*/release/http_test_server)"
+  NETDEV="${NETDEV},guestfwd=tcp:10.0.2.100:80-cmd:${HTTP_TEST_SERVER}"
+else
+  echo "Could not build tools/http_test_server; starting without it"
+fi
+
 "${QEMU}" \
   -m 4G \
   -bios third_party/ovmf/RELEASEX64_OVMF.fd \
@@ -30,7 +44,7 @@ fi
   -device qemu-xhci \
   -device usb-kbd \
   -device usb-tablet \
-  -netdev user,id=usbnet0 \
+  -netdev "${NETDEV}" \
   -device usb-ncm,netdev=usbnet0 \
   -object filter-dump,id=usbnet0_dump,netdev=usbnet0,file=log/usbnet0.pcap \
   -device isa-debug-exit,iobase=0xf4,iosize=0x01
