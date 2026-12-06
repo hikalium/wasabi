@@ -1,0 +1,5 @@
+# http_test_server runs on the host. Like tools/imedict it builds with
+# the stable toolchain, which knows the "host-tuple" target used in
+# .cargo/config.toml.
+[toolchain]
+channel = "stable"
