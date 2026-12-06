@@ -912,7 +912,7 @@ impl EndpointContext {
         // 14           = 2048 ms
         // 15           = 4096 ms
         let mut d = self.data[0].read();
-        d &= 0xff << 16;
+        d &= !(0xff << 16);
         d |= (interval as u32) << 16;
         self.data[0].write(d);
     }
