@@ -538,20 +538,29 @@ impl TcpSocket {
                         }
                     }
                 }
-                if !data.is_empty() {
-                    inner.rx_data.extend(data.iter().copied());
-                    seq_to_ack = seq_to_ack.wrapping_add(data.len() as u32);
-                }
-                if in_tcp.is_fin() {
-                    seq_to_ack = seq_to_ack.wrapping_add(1);
-                    send_fin = true;
-                    inner.state = TcpSocketState::LastAck;
-                    inner.my_next_seq = seq.wrapping_add(1);
-                }
-                if data.is_empty() && !in_tcp.is_fin() {
-                    // Bare ACK from peer (e.g., ACKing our data) — nothing
-                    // to send back.
-                    return None;
+                if in_tcp.seq_num() != inner.last_seq_to_ack {
+                    // The segment does not start at the byte we expect
+                    // next: it was sent again because our ACK was lost,
+                    // or it arrived out of order. Do not take its data;
+                    // send the same ACK again so the peer learns where
+                    // to continue.
+                    seq_to_ack = inner.last_seq_to_ack;
+                } else {
+                    if !data.is_empty() {
+                        inner.rx_data.extend(data.iter().copied());
+                        seq_to_ack = seq_to_ack.wrapping_add(data.len() as u32);
+                    }
+                    if in_tcp.is_fin() {
+                        seq_to_ack = seq_to_ack.wrapping_add(1);
+                        send_fin = true;
+                        inner.state = TcpSocketState::LastAck;
+                        inner.my_next_seq = seq.wrapping_add(1);
+                    }
+                    if data.is_empty() && !in_tcp.is_fin() {
+                        // Bare ACK from peer (e.g., ACKing our data) —
+                        // nothing to send back.
+                        return None;
+                    }
                 }
             }
             TcpSocketState::LastAck => {
@@ -969,6 +978,44 @@ mod tests {
         );
         sock.handle_rx(&ack, OUR_MAC, OUR_IP, Duration::ZERO);
         (sock, 5001)
+    }
+
+    #[test_case]
+    fn handle_rx_takes_data_sent_again_only_once() {
+        let (sock, client_seq) = established_socket();
+        let data = b"hello";
+        let seg = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            client_seq,
+            Some(0),
+            false,
+            false,
+            data,
+        );
+        let next = client_seq.wrapping_add(data.len() as u32);
+        let reply = sock
+            .handle_rx(&seg, OUR_MAC, OUR_IP, Duration::ZERO)
+            .unwrap();
+        assert_eq!(parse_reply(&reply).ack_num(), next);
+        // Our ACK was lost and the client sends the same bytes again:
+        // we answer with the same ACK and do not take the bytes twice.
+        let reply = sock
+            .handle_rx(&seg, OUR_MAC, OUR_IP, Duration::ZERO)
+            .unwrap();
+        let r = parse_reply(&reply);
+        assert!(r.is_ack());
+        assert!(!r.is_syn() && !r.is_fin());
+        assert_eq!(r.ack_num(), next);
+        let mut got = Vec::new();
+        while let Some(b) = sock.pop_rx_byte() {
+            got.push(b);
+        }
+        assert_eq!(got, data);
     }
 
     #[test_case]
