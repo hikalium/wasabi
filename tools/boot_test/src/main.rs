@@ -13,6 +13,14 @@ use os::Os;
 use os::Result;
 use std::process::ExitCode;
 
+/// Tells if `bytes` are in the frames that QEMU has captured on its
+/// network.
+fn captured_frames_have(bytes: &[u8]) -> Result<bool> {
+    let pcap = concat!(env!("CARGO_MANIFEST_DIR"), "/../../log/usbnet0.pcap");
+    let captured = std::fs::read(pcap).map_err(|e| format!("{pcap}: {e}"))?;
+    Ok(captured.windows(bytes.len()).any(|w| w == bytes))
+}
+
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
     // The chars that come to the serial port go to a console, which
@@ -68,6 +76,11 @@ fn run() -> Result<()> {
     // The adapter tells that the link is up, and its speed.
     os.expect_since_boot("NETWORK_CONNECTION: Connected")?;
     os.expect_since_boot("CONNECTION_SPEED_CHANGE: up = 1000000000 bps")?;
+    // The adapter sends a frame, and QEMU captures it on its network.
+    os.expect_since_boot("NCM: sent a test frame")?;
+    if !captured_frames_have(b"Hello from WasabiOS!")? {
+        return Err("the test frame is not in log/usbnet0.pcap".to_string());
+    }
     // The tablet tells the OS that its left button is pressed.
     os.press_keys("debug mouse on\n")?;
     os.monitor("mouse_button 1")?;
