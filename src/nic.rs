@@ -25,6 +25,21 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
 
+// Parse a 12-character upper-case hex MAC string from the device's
+// iMacAddress descriptor (CDC ECM 1.2 §5.4) into the 6 raw bytes.
+fn parse_mac_hex_str(s: &str) -> Result<[u8; 6]> {
+    if s.len() != 12 {
+        return Err("MAC: expected 12-char hex string");
+    }
+    let mut mac = [0u8; 6];
+    for (i, byte) in mac.iter_mut().enumerate() {
+        let chunk = s.get(i * 2..i * 2 + 2).ok_or("MAC: short")?;
+        *byte =
+            u8::from_str_radix(chunk, 16).map_err(|_| "MAC: bad hex digit")?;
+    }
+    Ok(mac)
+}
+
 pub struct UsbNcmDriver;
 impl UsbNcmDriver {
     pub async fn request_get_net_address(
@@ -151,6 +166,43 @@ impl UsbNcmDriver {
             info!("NTB(seq={}): recv", nth.sequence);
             hexdump_bytes(&buf[0..ntb_len]);
         }
+    }
+    async fn send_datagram(
+        xhc: &Rc<Controller>,
+        slot: u8,
+        ring: &mut TransferRing,
+        desc: &EndpointDescriptor,
+        datagram: &[u8],
+        seq: u16,
+    ) -> Result<()> {
+        let ntb = ncm::build_ntb16(datagram, seq);
+        let buf = Box::into_pin(ntb.into_boxed_slice());
+        let trb_ptr_waiting = ring.push(NormalTrb::new_out(&buf).into())?;
+        xhc.notify_ep(slot, desc.dci())?;
+        EventFuture::new_for_trb(&xhc.primary_event_ring, trb_ptr_waiting)
+            .await?
+            .transfer_result_ok()?;
+        Ok(())
+    }
+    async fn run_tx(
+        xhc: Rc<Controller>,
+        slot: u8,
+        mut ring: TransferRing,
+        desc: EndpointDescriptor,
+        our_mac: [u8; 6],
+    ) -> Result<()> {
+        // Send one broadcast frame with the local experimental EtherType
+        // 0x88B5 to check that the bulk-OUT path works.
+        let mut frame = vec![0xFFu8; 6];
+        frame.extend_from_slice(&our_mac);
+        frame.extend_from_slice(&[0x88, 0xB5]);
+        frame.extend_from_slice(b"Hello from WasabiOS!");
+        frame.resize(60, 0);
+        Self::send_datagram(&xhc, slot, &mut ring, &desc, &frame, 0).await?;
+        info!("NCM: sent a test frame");
+        // Keep this task alive forever so `ring`'s memory stays valid.
+        core::future::pending::<()>().await;
+        Ok(())
     }
     async fn run(
         xhc: &Rc<Controller>,
@@ -297,7 +349,7 @@ impl UsbNcmDriver {
         let bulk_in_ep_ring = ring_list
             .remove(&bulk_in_ep_desc.dci())
             .ok_or("ep_ring for bulk in was not populated")?;
-        let _bulk_out_ep_ring = ring_list
+        let bulk_out_ep_ring = ring_list
             .remove(&bulk_out_ep_desc.dci())
             .ok_or("ep_ring for bulk out was not populated")?;
 
@@ -309,6 +361,8 @@ impl UsbNcmDriver {
         let ntbparams =
             Self::request_get_ntb_parameters(xhc, slot, ctrl_ep_ring).await?;
         info!("ntbparams: {ntbparams:?}");
+        let our_mac = parse_mac_hex_str(&mac_addr)?;
+        info!("NCM: our MAC = {our_mac:02X?}");
 
         spawn_global(Self::poll_int_in(
             xhc.clone(),
@@ -321,6 +375,13 @@ impl UsbNcmDriver {
             slot,
             bulk_in_ep_ring,
             bulk_in_ep_desc,
+        ));
+        spawn_global(Self::run_tx(
+            xhc.clone(),
+            slot,
+            bulk_out_ep_ring,
+            bulk_out_ep_desc,
+            our_mac,
         ));
         Ok(())
     }
