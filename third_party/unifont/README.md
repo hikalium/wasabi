@@ -1,7 +1,10 @@
-# A subset of UnifontEX
+# A subset of GNU Unifont
 
-This is a derivative work of <https://github.com/stgiga/UnifontEX>
+`glyphs.txt` is cut out of the Japanese version of GNU Unifont 16.0.04
+(`unifont_jp-16.0.04.bdf`) from <https://unifoundry.com/unifont/>.
 
 ## License
 
-[GPL 2.0](https://github.com/stgiga/UnifontEX/blob/cf55ae65189e9d74f6b99c04e530099499cf0e5e/LICENSE)
+GNU Unifont is dual-licensed under the GNU GPL version 2 or later (with
+the GNU Font Embedding Exception) and the SIL Open Font License version
+1.1. See <https://unifoundry.com/LICENSE.txt>.
