@@ -598,7 +598,6 @@ pub fn read_cr2() -> u64 {
 #[no_mangle]
 extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
     if index == 32 {
-        LocalApic::set_bsp_timer_count(10000);
         LocalApic::bsp_notify_end_of_interrupt();
         return;
     }
@@ -1205,7 +1204,7 @@ impl LocalApic {
     }
     pub fn init_timer_interrupt(&self) {
         let apic = self.base_addr;
-        self.set_timer_count(4096);
+        self.set_timer_count(10000);
         unsafe {
             *apic.byte_add(apic::APIC_SPURIOUS) = 39 + 0x100;
             *apic.byte_add(apic::APIC_LVT_TMR) = 32 | (1 << 17);
@@ -1226,11 +1225,6 @@ impl LocalApic {
     pub fn bsp_notify_end_of_interrupt() {
         if let Some(apic) = &*BSP_LOCAL_APIC.lock() {
             apic.notify_end_of_interrupt()
-        }
-    }
-    pub fn set_bsp_timer_count(newcnt: u32) {
-        if let Some(apic) = &*BSP_LOCAL_APIC.lock() {
-            apic.set_timer_count(newcnt)
         }
     }
     pub fn set_bsp_local_apic(apic: LocalApic) {
