@@ -370,35 +370,35 @@ impl PciXhciDriver {
                 };
                 info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
             }
-            let mut descriptors = Vec::new();
-            for i in 0..device_descriptor.num_of_config {
-                let mut d = with_timeout(
-                    Duration::from_secs(1),
-                    usb::request_config_descriptor_and_rest(
-                        xhc,
-                        slot,
-                        &mut ctrl_ep_ring,
-                        i,
-                    ),
-                )
-                .await?;
-                descriptors.append(&mut d);
-            }
-            if let Err(e) = Self::start_device_driver(
-                xhc.clone(),
-                port,
-                slot,
-                ctrl_ep_ring,
-                device_descriptor,
-                descriptors,
-            ) {
-                warn!("Failed to start USB device driver: {e:?}");
-                // Release the slot so it can be reused on the next connect.
-                let _ = xhc
-                    .send_command(GenericTrbEntry::cmd_disable_slot(slot))
-                    .await;
-                return Err(e);
-            }
+        }
+        let mut descriptors = Vec::new();
+        for i in 0..device_descriptor.num_of_config {
+            let mut d = with_timeout(
+                Duration::from_secs(1),
+                usb::request_config_descriptor_and_rest(
+                    xhc,
+                    slot,
+                    &mut ctrl_ep_ring,
+                    i,
+                ),
+            )
+            .await?;
+            descriptors.append(&mut d);
+        }
+        if let Err(e) = Self::start_device_driver(
+            xhc.clone(),
+            port,
+            slot,
+            ctrl_ep_ring,
+            device_descriptor,
+            descriptors,
+        ) {
+            warn!("Failed to start USB device driver: {e:?}");
+            // Release the slot so it can be reused on the next connect.
+            let _ = xhc
+                .send_command(GenericTrbEntry::cmd_disable_slot(slot))
+                .await;
+            return Err(e);
         }
         Ok(slot)
     }
