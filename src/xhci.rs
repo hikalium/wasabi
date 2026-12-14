@@ -1856,7 +1856,7 @@ impl GenericTrbEntry {
     pub fn cmd_result_ok(&self) -> Result<()> {
         if self.trb_type() != TrbType::CommandCompletionEvent as u32 {
             Err("Not a CommandCompletionEvent")
-        } else if self.is_completion_code_transfer_ok() {
+        } else if self.completion_code() == Self::TRB_CC_SUCCESS {
             Ok(())
         } else {
             info!(
