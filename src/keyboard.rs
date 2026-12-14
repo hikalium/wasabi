@@ -227,9 +227,9 @@ impl UsbKeyboardDriverState {
                 )
             };
             // Modifier bits of a boot-protocol report: 0 left Ctrl,
-            // 1 left Shift, 4 right Ctrl, 5 right Shift. Either Shift
-            // is reported as ShiftLeft.
-            const CTRL: u8 = 1 << 0;
+            // 1 left Shift, 4 right Ctrl, 5 right Shift. Either Ctrl
+            // is reported as CtrlLeft, and either Shift as ShiftLeft.
+            const CTRL: u8 = 1 << 0 | 1 << 4;
             const SHIFT: u8 = 1 << 1 | 1 << 5;
             for (bits, e) in
                 [(CTRL, KeyEvent::CtrlLeft), (SHIFT, KeyEvent::ShiftLeft)]
