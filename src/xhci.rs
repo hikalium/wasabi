@@ -1842,15 +1842,12 @@ impl GenericTrbEntry {
             _ => "?",
         }
     }
-    /// Returns if the transfer itself succeeded regardress the actual bytes
-    /// transferred. ( = allowing TRB_CC_SHORT_PACKET and
-    /// TRB_CC_BABBLE_DETECTED)
+    /// Returns if the transfer itself succeeded regardless of the actual
+    /// bytes transferred. ( = allowing TRB_CC_SHORT_PACKET)
     fn is_completion_code_transfer_ok(&self) -> bool {
         matches!(
             self.completion_code(),
-            Self::TRB_CC_SUCCESS
-                | Self::TRB_CC_SHORT_PACKET
-                | Self::TRB_CC_BABBLE_DETECTED
+            Self::TRB_CC_SUCCESS | Self::TRB_CC_SHORT_PACKET
         )
     }
     pub fn cmd_result_ok(&self) -> Result<()> {
