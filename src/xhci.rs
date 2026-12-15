@@ -791,7 +791,6 @@ impl EndpointContext {
         ep.set_error_count(3)?;
         ep.set_max_packet_size(max_packet_size)?;
         //ep.set_max_burst_size(max_packet_size);
-        ep.set_interval(10);
         ep.set_ring_dequeue_pointer(tr_dequeue_ptr)?;
         ep.average_trb_length.write(max_packet_size);
         Ok(ep)
@@ -805,7 +804,6 @@ impl EndpointContext {
         ep.set_dequeue_cycle_state(true)?;
         ep.set_error_count(3)?;
         ep.set_max_packet_size(max_packet_size)?;
-        ep.set_interval(10);
         ep.set_ring_dequeue_pointer(tr_dequeue_ptr)?;
         ep.average_trb_length.write(max_packet_size);
         Ok(ep)
