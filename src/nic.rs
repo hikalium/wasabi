@@ -971,29 +971,17 @@ impl UsbNcmDriver {
             }
         }
 
-        let mac_addr = {
-            let res = with_timeout(
-                Duration::from_secs(1),
-                usb::request_string_descriptor_zero(xhc, slot, ctrl_ep_ring),
-            )
-            .await?;
-            // If there is one lang_id, bLength will be 4
-            if res[0] < 4 {
-                return Err("string desc zero too short");
-            }
-            let lang_id = u16::from_le_bytes([res[2], res[3]]);
-            with_timeout(
-                Duration::from_secs(1),
-                usb::request_string_descriptor(
-                    xhc,
-                    slot,
-                    ctrl_ep_ring,
-                    lang_id,
-                    mac_addr_index,
-                ),
-            )
-            .await?
-        };
+        let mac_addr = with_timeout(
+            Duration::from_secs(1),
+            usb::StringDescriptorReader::default().read(
+                xhc,
+                slot,
+                ctrl_ep_ring,
+                mac_addr_index,
+            ),
+        )
+        .await?
+        .ok_or("NCM: iMACAddress is zero")?;
         info!("iMacAddress: {mac_addr:?}");
 
         //

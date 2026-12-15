@@ -407,6 +407,50 @@ pub async fn request_string_descriptor_zero(
     .await?;
     Ok(buf.as_ref().get_ref().to_vec())
 }
+/// Reads the strings of one device. A request for a string needs a
+/// LANGID, so this reads string descriptor zero, which lists the LANGIDs
+/// of the device, when the first string is read, and keeps the LANGID for
+/// the reads that follow.
+#[derive(Default)]
+pub struct StringDescriptorReader {
+    lang_id: Option<u16>,
+}
+impl StringDescriptorReader {
+    /// Returns `Ok(None)` without sending a request if `index` is zero.
+    pub async fn read(
+        &mut self,
+        xhc: &Rc<Controller>,
+        slot: u8,
+        ctrl_ep_ring: &mut TransferRing,
+        index: u8,
+    ) -> Result<Option<String>> {
+        // [usb_2_0] 9.5: a string index of zero in a descriptor means
+        // that the device has no string for that field.
+        if index == 0 {
+            return Ok(None);
+        }
+        let lang_id = match self.lang_id {
+            Some(lang_id) => lang_id,
+            None => {
+                // [usb_2_0] 9.6.7: a device that has strings returns the
+                // array of its LANGIDs as string descriptor zero.
+                let zero =
+                    request_string_descriptor_zero(xhc, slot, ctrl_ep_ring)
+                        .await?;
+                // bLength is 4 if there is one LANGID.
+                if zero[0] < 4 {
+                    return Err("string descriptor zero has no LANGID");
+                }
+                let lang_id = u16::from_le_bytes([zero[2], zero[3]]);
+                self.lang_id = Some(lang_id);
+                lang_id
+            }
+        };
+        request_string_descriptor(xhc, slot, ctrl_ep_ring, lang_id, index)
+            .await
+            .map(Some)
+    }
+}
 pub async fn request_config_descriptor_and_rest(
     xhc: &Rc<Controller>,
     slot: u8,

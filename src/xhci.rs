@@ -302,103 +302,66 @@ impl PciXhciDriver {
             device_descriptor.device_subclass,
             device_descriptor.device_protocol
         );
-        if let Ok(e) = with_timeout(
+        let mut strings = usb::StringDescriptorReader::default();
+        let vendor = with_timeout(
             Duration::from_secs(1),
-            usb::request_string_descriptor_zero(xhc, slot, &mut ctrl_ep_ring),
-        )
-        .await
-        {
-            // If there is one lang_id, bLength will be 4
-            if e[0] >= 4 {
-                let lang_id = u16::from_le_bytes([e[2], e[3]]);
-                let vendor = if device_descriptor.manufacturer_idx != 0 {
-                    with_timeout(
-                        Duration::from_secs(1),
-                        usb::request_string_descriptor(
-                            xhc,
-                            slot,
-                            &mut ctrl_ep_ring,
-                            lang_id,
-                            device_descriptor.manufacturer_idx,
-                        ),
-                    )
-                    .await
-                    .inspect_err(|e| {
-                        warn!("Failed to get vendor string descriptor: {e}")
-                    })
-                    .ok()
-                } else {
-                    None
-                };
-                let product = if device_descriptor.product_idx != 0 {
-                    with_timeout(
-                        Duration::from_secs(1),
-                        usb::request_string_descriptor(
-                            xhc,
-                            slot,
-                            &mut ctrl_ep_ring,
-                            lang_id,
-                            device_descriptor.product_idx,
-                        ),
-                    )
-                    .await
-                    .inspect_err(|e| {
-                        warn!("Failed to get product string descriptor: {e}")
-                    })
-                    .ok()
-                } else {
-                    None
-                };
-                let serial = if device_descriptor.serial_idx != 0 {
-                    with_timeout(
-                        Duration::from_secs(1),
-                        usb::request_string_descriptor(
-                            xhc,
-                            slot,
-                            &mut ctrl_ep_ring,
-                            lang_id,
-                            device_descriptor.serial_idx,
-                        ),
-                    )
-                    .await
-                    .inspect_err(|e| {
-                        warn!("Failed to get serial string descriptor: {e}")
-                    })
-                    .ok()
-                } else {
-                    None
-                };
-                info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
-            }
-            let mut descriptors = Vec::new();
-            for i in 0..device_descriptor.num_of_config {
-                let mut d = with_timeout(
-                    Duration::from_secs(1),
-                    usb::request_config_descriptor_and_rest(
-                        xhc,
-                        slot,
-                        &mut ctrl_ep_ring,
-                        i,
-                    ),
-                )
-                .await?;
-                descriptors.append(&mut d);
-            }
-            if let Err(e) = Self::start_device_driver(
-                xhc.clone(),
-                port,
+            strings.read(
+                xhc,
                 slot,
-                ctrl_ep_ring,
-                device_descriptor,
-                descriptors,
-            ) {
-                warn!("Failed to start USB device driver: {e:?}");
-                // Release the slot so it can be reused on the next connect.
-                let _ = xhc
-                    .send_command(GenericTrbEntry::cmd_disable_slot(slot))
-                    .await;
-                return Err(e);
-            }
+                &mut ctrl_ep_ring,
+                device_descriptor.manufacturer_idx,
+            ),
+        )
+        .await?;
+        let product = with_timeout(
+            Duration::from_secs(1),
+            strings.read(
+                xhc,
+                slot,
+                &mut ctrl_ep_ring,
+                device_descriptor.product_idx,
+            ),
+        )
+        .await?;
+        let serial = with_timeout(
+            Duration::from_secs(1),
+            strings.read(
+                xhc,
+                slot,
+                &mut ctrl_ep_ring,
+                device_descriptor.serial_idx,
+            ),
+        )
+        .await?;
+        info!("xhci: v/p/s = {vendor:?}/{product:?}/{serial:?}");
+        let mut descriptors = Vec::new();
+        for i in 0..device_descriptor.num_of_config {
+            let mut d = with_timeout(
+                Duration::from_secs(1),
+                usb::request_config_descriptor_and_rest(
+                    xhc,
+                    slot,
+                    &mut ctrl_ep_ring,
+                    i,
+                ),
+            )
+            .await?;
+            descriptors.append(&mut d);
+        }
+        if let Err(e) = Self::start_device_driver(
+            xhc.clone(),
+            port,
+            slot,
+            ctrl_ep_ring,
+            device_descriptor,
+            descriptors,
+        ) {
+            warn!("Failed to start USB device driver: {e:?}");
+            // Release the slot so it can be reused on the next connect.
+            let _ = xhc
+                .send_command(GenericTrbEntry::cmd_disable_slot(slot))
+                .await;
+            return Err(e);
         }
         Ok(slot)
     }
