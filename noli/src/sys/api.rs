@@ -68,4 +68,10 @@ pub trait SystemApi {
     fn get_mouse_cursor_info() -> Option<MouseEvent> {
         unimplemented!()
     }
+    /// Returns the bytes that the OS has laid out for the arguments
+    /// of the app, or None when there are none. args::from_env()
+    /// reads the arguments out of them.
+    fn get_args_region() -> Option<&'static [u8]> {
+        unimplemented!()
+    }
 }

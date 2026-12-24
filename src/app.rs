@@ -438,6 +438,14 @@ mod tests {
         assert_eq!(app.run(), Ok(AppExit::Exited(8)));
     }
     #[test_case]
+    fn args_app_counts_the_words_of_the_command_line() {
+        let file = find_root_file("args").expect("args is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        let exit = app.run_with_args(&["args", "one", "two"]);
+        assert_eq!(exit, Ok(AppExit::Exited(3)));
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+    }
+    #[test_case]
     fn hello0_app_prints_and_exits() {
         let file = find_root_file("hello0").expect("hello0 is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
