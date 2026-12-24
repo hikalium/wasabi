@@ -28,7 +28,6 @@ use wasabi::gui::GLOBAL_VRAM;
 use wasabi::input::KeyInput;
 use wasabi::input::GLOBAL_INPUT_MANAGER;
 use wasabi::keyboard::KeyEvent;
-use wasabi::print::cursor_position;
 use wasabi::println;
 use wasabi::qemu::exit_qemu;
 use wasabi::qemu::QemuExitCode;
@@ -146,12 +145,11 @@ fn check_painted(area: Area, expected: &[(i64, i64)]) -> Result<()> {
 async fn app_paint_test() -> Result<()> {
     connect_qmp().await?;
 
-    // Lines printed in the meantime clear the rows that they are
-    // printed on. Use the half of the screen that printing reaches
-    // later: it goes downward and comes back to the top at the bottom.
-    let (w, h) = global_vram_resolutions();
-    let top = ((cursor_position().1 + h / 2) % h).min(h - 200);
-    let left = w / 2;
+    // An area in the upper part of the screen. The lines that are
+    // printed in the meantime do not reach it: the console keeps to
+    // the lines at the bottom of the screen.
+    let (w, _) = global_vram_resolutions();
+    let (left, top) = (w / 2, 100);
     let area = Area {
         left,
         top,
