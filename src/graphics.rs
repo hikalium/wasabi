@@ -98,7 +98,7 @@ fn calc_slope_point(da: i64, db: i64, ia: i64) -> Option<i64> {
     }
 }
 
-fn draw_line<T: Bitmap>(
+pub fn draw_line<T: Bitmap>(
     buf: &mut T,
     color: u32,
     x0: i64,
