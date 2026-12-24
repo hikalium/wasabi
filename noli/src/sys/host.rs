@@ -37,4 +37,7 @@ impl SystemApi for Api {
         OUTPUT.with(|output| output.borrow_mut().push_str(s));
         0
     }
+    fn noop() -> u64 {
+        0
+    }
 }
