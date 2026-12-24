@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use crate::acpi::RebootParams;
+use crate::elf::Elf64Header;
 use crate::error;
 use crate::executor::sleep;
 use crate::executor::spawn_global;
@@ -540,6 +541,39 @@ pub fn run_cmd_cat(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Shows what the loader reads from an ELF file: the header, the
+/// segments to load and the relocations.
+pub fn run_cmd_readelf(args: &[&str]) -> Result<()> {
+    let name = args.get(1).ok_or("Usage: readelf <file>")?;
+    let file = find_root_file(name).ok_or("No such file")?;
+    let file = file.data();
+    let header = Elf64Header::parse(file)?;
+    println!("type: {}", header.elf_type());
+    println!("entry: {:#x}", header.entry());
+    for s in header.load_segments(file)? {
+        let flag = |on: bool, c: char| if on { c } else { '-' };
+        println!(
+            "LOAD vaddr={:#x} filesz={:#x} memsz={:#x} flags={}{}{}",
+            s.vaddr,
+            s.data.len(),
+            s.mem_size,
+            flag(s.readable, 'R'),
+            flag(s.writable, 'W'),
+            flag(s.executable, 'X'),
+        );
+    }
+    for r in header.relocations(file)? {
+        // The fields of a packed struct cannot be borrowed, which
+        // println! does, so copy them out first.
+        let (offset, addend) = (r.offset, r.addend);
+        println!(
+            "RELA offset={offset:#x} type={} addend={addend:#x}",
+            r.relocation_type(),
+        );
+    }
+    Ok(())
+}
+
 pub fn run_cmd(cmdline: &str) -> Result<()> {
     let args = cmdline.trim();
     let args: Vec<&str> = args.split(' ').collect();
@@ -560,6 +594,7 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             "demo" => run_cmd_demo(&args),
             "ls" => run_cmd_ls(&args),
             "cat" => run_cmd_cat(&args),
+            "readelf" => run_cmd_readelf(&args),
             "hello" => {
                 println!("こんにちは");
                 Ok(())
@@ -1325,5 +1360,17 @@ mod line_edit_tests {
         let plain = Mutex::new(BitmapBuffer::new(64, 16, 64));
         BitmapTextWriter::new(&plain).write_str("今日").unwrap();
         assert_eq!(*redrawn.lock(), *plain.lock());
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test_case]
+    fn readelf_takes_only_elf_files() {
+        assert!(run_cmd_readelf(&["readelf", "retcode"]).is_ok());
+        assert!(run_cmd_readelf(&["readelf", "hello.txt"]).is_err());
+        assert!(run_cmd_readelf(&["readelf"]).is_err());
     }
 }
