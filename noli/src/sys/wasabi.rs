@@ -3,6 +3,7 @@ use crate::allocator::WaterMarkAllocator;
 use crate::sys::api::MouseEvent;
 use crate::sys::api::SystemApi;
 use core::arch::asm;
+use core::slice;
 
 /// Runs the system call `func` of the OS and returns its result.
 ///
@@ -51,6 +52,16 @@ impl SystemApi for Api {
         let mut event = MouseEvent::default();
         let ptr = &mut event as *mut MouseEvent as u64;
         (syscall(5, [ptr, 0, 0, 0, 0]) == 0).then_some(event)
+    }
+    fn get_args_region() -> Option<&'static [u8]> {
+        let ptr = syscall(6, [0; 5]) as *const u8;
+        if ptr.is_null() {
+            return None;
+        }
+        // The bytes start with their own number. They stay where
+        // they are until the app ends.
+        let size = unsafe { (ptr as *const u64).read_unaligned() };
+        Some(unsafe { slice::from_raw_parts(ptr, size as usize) })
     }
 }
 
