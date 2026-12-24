@@ -1,5 +1,6 @@
-use crate::cui::Console;
 use crate::executor::sleep;
+use crate::input::KeyInput;
+use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::keyboard::KeyEvent;
 use crate::result::Result;
 use crate::x86::read_io_port_u8;
@@ -144,7 +145,6 @@ const PS2_KEYCODE_US: [KeyEvent; 0x80] = [
 ];
 
 pub async fn ps2kbd_task() -> Result<()> {
-    let mut console = Console::default();
     loop {
         let status: u8 = read_io_port_u8(0x64);
         if status & 1 != 0 {
@@ -156,11 +156,11 @@ pub async fn ps2kbd_task() -> Result<()> {
                 Some(e) => *e,
                 None => KeyEvent::Unknown(value),
             };
-            if is_keydown {
-                console.handle_key_down(keycode);
+            GLOBAL_INPUT_MANAGER.push_key_input(if is_keydown {
+                KeyInput::Down(keycode)
             } else {
-                console.handle_key_up(keycode);
-            }
+                KeyInput::Up(keycode)
+            });
         }
         sleep(Duration::from_millis(10)).await;
     }
