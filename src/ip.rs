@@ -2,6 +2,7 @@ extern crate alloc;
 
 use crate::checksum::InternetChecksum;
 use crate::eth::EthernetHeader;
+use crate::result::Result;
 use crate::slice::Sliceable;
 use alloc::fmt;
 use alloc::fmt::Debug;
@@ -34,6 +35,24 @@ impl Debug for IpV4Addr {
     }
 }
 unsafe impl Sliceable for IpV4Addr {}
+
+/// Read an address written as four decimal numbers with dots between
+/// them, such as "10.0.2.15".
+pub fn parse_ipv4(s: &str) -> Result<IpV4Addr> {
+    let mut octets = [0u8; 4];
+    let mut i = 0;
+    for part in s.split('.') {
+        if i >= 4 {
+            return Err("IP: too many octets");
+        }
+        octets[i] = part.parse().map_err(|_| "IP: bad octet")?;
+        i += 1;
+    }
+    if i != 4 {
+        return Err("IP: expected 4 octets");
+    }
+    Ok(IpV4Addr::new(octets))
+}
 
 #[repr(transparent)]
 #[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
@@ -126,6 +145,15 @@ mod tests {
     fn ipv4_addr_display() {
         let addr = IpV4Addr::new([10, 0, 2, 15]);
         assert_eq!(format!("{addr}"), "10.0.2.15");
+    }
+
+    #[test_case]
+    fn parse_ipv4_takes_four_numbers_up_to_255() {
+        assert_eq!(parse_ipv4("10.0.2.15"), Ok(IpV4Addr::new([10, 0, 2, 15])));
+        assert_eq!(parse_ipv4("255.255.255.255"), Ok(IpV4Addr::broadcast()));
+        for s in ["", "10.0.2", "10.0.2.15.1", "10.0.2.256", "example.com"] {
+            assert!(parse_ipv4(s).is_err(), "{s}");
+        }
     }
 
     #[test_case]
