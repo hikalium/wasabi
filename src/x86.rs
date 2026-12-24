@@ -18,6 +18,7 @@ use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::pin::Pin;
+use core::ptr::addr_of;
 use core::ptr::read_volatile;
 use core::ptr::write_volatile;
 
@@ -534,19 +535,42 @@ macro_rules! interrupt_entrypoint_with_ecode {
     };
 }
 
+// [sdm_vol3] Table 6-1 tells which exceptions push an error code.
+interrupt_entrypoint!(0);
+interrupt_entrypoint!(1);
 interrupt_entrypoint!(3);
+interrupt_entrypoint!(4);
+interrupt_entrypoint!(5);
 interrupt_entrypoint!(6);
+interrupt_entrypoint!(7);
 interrupt_entrypoint_with_ecode!(8);
+interrupt_entrypoint_with_ecode!(10);
+interrupt_entrypoint_with_ecode!(11);
+interrupt_entrypoint_with_ecode!(12);
 interrupt_entrypoint_with_ecode!(13);
 interrupt_entrypoint_with_ecode!(14);
+interrupt_entrypoint!(16);
+interrupt_entrypoint_with_ecode!(17);
+interrupt_entrypoint!(19);
 interrupt_entrypoint!(32);
 
 extern "sysv64" {
+    fn interrupt_entrypoint0();
+    fn interrupt_entrypoint1();
     fn interrupt_entrypoint3();
+    fn interrupt_entrypoint4();
+    fn interrupt_entrypoint5();
     fn interrupt_entrypoint6();
+    fn interrupt_entrypoint7();
     fn interrupt_entrypoint8();
+    fn interrupt_entrypoint10();
+    fn interrupt_entrypoint11();
+    fn interrupt_entrypoint12();
     fn interrupt_entrypoint13();
     fn interrupt_entrypoint14();
+    fn interrupt_entrypoint16();
+    fn interrupt_entrypoint17();
+    fn interrupt_entrypoint19();
     fn interrupt_entrypoint32();
 }
 
@@ -579,6 +603,9 @@ inthandler_common:
     and rsp, -16
     // 2nd parameter: Int#
     mov rsi, rcx
+    // The code that was stopped may be an app, which can leave DF
+    // set. The compiler expects that it is clear in a function.
+    cld
 
     call inthandler
 
@@ -626,7 +653,13 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
     }
     error!("Interrupt Info: {:?}", info);
     error!("Exception {index:#04X}: ");
+    // The lowest two bits of CS are the privilege level of the code
+    // that was running. Ring 3 means that an app caused this.
+    let from_app = info.ctx.cs & 3 == 3;
     match index {
+        0 => {
+            error!("Divide Error");
+        }
         3 => {
             error!("Breakpoint");
             return;
@@ -640,10 +673,16 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
         13 => {
             error!("General Protection Fault");
             let rip = info.ctx.rip;
-            error!("Bytes @ RIP({rip:#018X}):");
-            let rip = rip as *const u8;
-            let bytes = unsafe { core::slice::from_raw_parts(rip, 16) };
-            error!("  = {bytes:02X?}");
+            // An app can jump to any address, also to one that no
+            // memory is at. Reading there would be one more fault,
+            // this time in the OS, so read only what the app itself
+            // could read.
+            if !from_app || is_user_range(rip, 16) {
+                error!("Bytes @ RIP({rip:#018X}):");
+                let rip = rip as *const u8;
+                let bytes = unsafe { core::slice::from_raw_parts(rip, 16) };
+                error!("  = {bytes:02X?}");
+            }
         }
         14 => {
             error!("Page Fault");
@@ -677,6 +716,10 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
         _ => {
             error!("Not handled");
         }
+    }
+    if from_app {
+        // Stop the app and let the OS go on.
+        leave_user_mode(AppExit::Exception(index));
     }
     panic!("fatal exception");
 }
@@ -795,6 +838,31 @@ impl Idt {
             IdtAttr::IntGateDPL0,
             interrupt_entrypoint32,
         );
+        // The other exceptions that the code that runs can cause. An
+        // app can cause them too, for example by a division by zero.
+        // Without these entries they would end up in
+        // int_handler_unimplemented(), which stops the whole OS.
+        let others: [(usize, unsafe extern "sysv64" fn()); 11] = [
+            (0, interrupt_entrypoint0),
+            (1, interrupt_entrypoint1),
+            (4, interrupt_entrypoint4),
+            (5, interrupt_entrypoint5),
+            (7, interrupt_entrypoint7),
+            (10, interrupt_entrypoint10),
+            (11, interrupt_entrypoint11),
+            (12, interrupt_entrypoint12),
+            (16, interrupt_entrypoint16),
+            (17, interrupt_entrypoint17),
+            (19, interrupt_entrypoint19),
+        ];
+        for (index, entrypoint) in others {
+            entries[index] = IdtDescriptor::new(
+                segment_selector,
+                1,
+                IdtAttr::IntGateDPL0,
+                entrypoint,
+            );
+        }
         let limit = size_of_val(&entries) as u16;
         let entries = Box::pin(entries);
         let params = IdtrParameters {
@@ -849,7 +917,11 @@ impl TaskStateSegment64 {
             _rsp: [rsp0, 0, 0],
             _ist: ist,
             _reserved1: [0; 5],
-            _io_map_base_addr: 0,
+            // [sdm_vol1] 19.5.2: with this offset at or after the
+            // limit of the TSS, there is no I/O permission bit map,
+            // and every I/O instruction of an app is refused. With 0
+            // the CPU would take the TSS itself as that bit map.
+            _io_map_base_addr: size_of::<TaskStateSegment64Inner>() as u16,
         };
         let this = Self {
             inner: Box::pin(tss64),
@@ -1021,10 +1093,13 @@ struct TaskStateSegment64Descriptor {
 impl TaskStateSegment64Descriptor {
     const fn new(base_addr: u64) -> Self {
         Self {
-            limit_low: size_of::<TaskStateSegment64Inner>() as u16,
+            // The limit is the offset of the last byte, counted in
+            // bytes: the G bit of attr, which would make it count
+            // pages of 4 KiB, is clear.
+            limit_low: size_of::<TaskStateSegment64Inner>() as u16 - 1,
             base_low: (base_addr & 0xffff) as u16,
             base_mid_low: ((base_addr >> 16) & 0xff) as u8,
-            attr: 0b1000_0000_1000_1001,
+            attr: 0b0000_0000_1000_1001,
             base_mid_high: ((base_addr >> 24) & 0xff) as u8,
             base_high: ((base_addr >> 32) & 0xffffffff) as u32,
             reserved: 0,
@@ -1032,6 +1107,120 @@ impl TaskStateSegment64Descriptor {
     }
 }
 const _: () = assert!(size_of::<TaskStateSegment64Descriptor>() == 16);
+
+/// Why an app stopped running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppExit {
+    /// The CPU raised the exception with this number in the app.
+    Exception(usize),
+}
+static APP_EXIT: Mutex<Option<AppExit>> = Mutex::new(None);
+// RSP of the OS while an app runs. 0 means that no app is running.
+static mut OS_RSP: u64 = 0;
+
+global_asm!(
+    r#"
+// fn asm_enter_user_mode(entry: u64, stack: u64)
+// Starts to run the code at `entry` in ring 3 with RSP = `stack`.
+// Returns when asm_leave_user_mode is run.
+.global asm_enter_user_mode
+asm_enter_user_mode:
+    // Keep what the caller expects to be kept, since the app is free
+    // to change every register.
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    pushfq
+    mov [rip + {os_rsp}], rsp
+    mov ax, {user_ds}
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    // IRETQ takes RIP, CS, RFLAGS, RSP and SS from the stack. Put there
+    // the values for the app, as if an interrupt had stopped it.
+    push {user_ds}   // SS
+    push rsi         // RSP
+    push 0x202       // RFLAGS: interrupts are enabled
+    push {user_cs}   // CS
+    push rdi         // RIP
+    // Do not show the app what the OS had in the registers.
+    xor eax, eax
+    xor ecx, ecx
+    xor edx, edx
+    xor ebx, ebx
+    xor ebp, ebp
+    xor esi, esi
+    xor edi, edi
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
+// Goes back to the OS: asm_enter_user_mode returns to its caller.
+// Jump here in ring 0. The stack at that time is thrown away.
+.global asm_leave_user_mode
+asm_leave_user_mode:
+    mov rsp, [rip + {os_rsp}]
+    mov qword ptr [rip + {os_rsp}], 0
+    mov ax, {kernel_ds}
+    mov ss, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    popfq
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+"#,
+    os_rsp = sym OS_RSP,
+    user_cs = const USER64_CS,
+    user_ds = const USER_DS,
+    kernel_ds = const KERNEL_DS,
+);
+extern "sysv64" {
+    fn asm_enter_user_mode(entry: u64, stack: u64);
+    fn asm_leave_user_mode() -> !;
+}
+
+/// Runs the code at `entry` in ring 3 on the stack whose top is
+/// `stack_top`, and returns why it stopped. Both must be in pages
+/// that allow user access.
+///
+/// # Safety
+/// The code at `entry` runs with the lowest privilege, but it still
+/// can do anything that the page table and the system calls allow.
+pub unsafe fn run_in_user_mode(entry: u64, stack_top: u64) -> Result<AppExit> {
+    if unsafe { addr_of!(OS_RSP).read() } != 0 {
+        return Err("Another app is running");
+    }
+    // A function expects that RSP + 8 is a multiple of 16 when it
+    // starts, since a call has pushed the address to return to.
+    let stack = (stack_top & !0xf) - 8;
+    unsafe { asm_enter_user_mode(entry, stack) }
+    APP_EXIT.lock().take().ok_or("App stopped with no reason")
+}
+
+/// Stops the app that is running, and makes run_in_user_mode return
+/// `reason`. Call this in ring 0 while the app is stopped at an
+/// exception.
+fn leave_user_mode(reason: AppExit) -> ! {
+    *APP_EXIT.lock() = Some(reason);
+    unsafe { asm_leave_user_mode() }
+}
 
 pub fn trigger_debug_interrupt() {
     unsafe { asm!("int3") }
