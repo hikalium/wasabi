@@ -1,3 +1,4 @@
+use crate::app::args_region;
 use crate::error;
 use crate::executor::poll_global_tasks_once;
 use crate::graphics::draw_point;
@@ -24,6 +25,7 @@ pub const SYSCALL_DRAW_POINT: u64 = 2;
 pub const SYSCALL_NOOP: u64 = 3;
 pub const SYSCALL_READ_KEY: u64 = 4;
 pub const SYSCALL_GET_MOUSE_EVENT: u64 = 5;
+pub const SYSCALL_GET_ARGS_REGION: u64 = 6;
 
 // What a system call returns when it fails. No system call returns
 // this on success.
@@ -102,6 +104,13 @@ fn sys_get_mouse_event(args: &[u64; 5]) -> Result<u64> {
     Ok(0)
 }
 
+/// Returns the address of the arguments of the app: the bytes that
+/// serialize_args() has made, in memory that the app can read. The
+/// app can tell how many bytes there are from the first 8 of them.
+fn sys_get_args_region(_args: &[u64; 5]) -> Result<u64> {
+    Ok(args_region())
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
@@ -110,6 +119,7 @@ pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
         SYSCALL_NOOP => sys_noop(args),
         SYSCALL_READ_KEY => sys_read_key(args),
         SYSCALL_GET_MOUSE_EVENT => sys_get_mouse_event(args),
+        SYSCALL_GET_ARGS_REGION => sys_get_args_region(args),
         _ => Err("No such system call"),
     };
     result.unwrap_or_else(|e| {

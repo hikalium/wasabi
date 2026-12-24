@@ -576,12 +576,12 @@ pub fn run_cmd_readelf(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn run_app(file: &[u8]) -> Result<()> {
+fn run_app(file: &[u8], args: &[&str]) -> Result<()> {
     let app = LoadedApp::load(file)?;
     let (start, end) = app.image_range();
     info!("app: loaded at {start:#X}..{end:#X}");
     info!("app: starting in ring 3 at {:#X}", app.entry());
-    match app.run()? {
+    match app.run_with_args(args)? {
         AppExit::Exception(n) => {
             println!("app: stopped by the exception {n}")
         }
@@ -622,7 +622,14 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             // while it runs are left for the app to read.
             _ => match find_root_file(cmd) {
                 Some(file) => {
-                    run_in_foreground(async move { run_app(file.data()) });
+                    // The job runs after this function has returned,
+                    // so it takes a copy of the command line. Its
+                    // words are the arguments of the app.
+                    let cmdline = String::from(cmdline.trim());
+                    run_in_foreground(async move {
+                        let args: Vec<&str> = cmdline.split(' ').collect();
+                        run_app(file.data(), &args)
+                    });
                     Ok(())
                 }
                 None => Err("Unknown command"),
