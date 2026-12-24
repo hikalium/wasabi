@@ -43,7 +43,7 @@ const BLUE: u32 = 0x0000ff;
 const LEFT: i64 = 100;
 const TOP: i64 = 100;
 const WIDTH: i64 = 240;
-const HEIGHT: i64 = 80;
+const HEIGHT: i64 = 192;
 /// Absolute upper bound on the whole test, in case something stalls before
 /// a verdict is produced.
 const WATCHDOG: Duration = Duration::from_secs(30);
@@ -139,6 +139,24 @@ fn check_shapes(pixels: &Pixels) -> Result<()> {
     Ok(())
 }
 
+/// The three strings have the same characters, so the larger ones
+/// have 4 and 9 times as many pixels as the first one.
+fn check_strings(pixels: &Pixels) -> Result<()> {
+    let count = pixels.count(BLACK, 10, 80, 8 * 8, 16);
+    if count == 0 {
+        return Err("no string");
+    }
+    if pixels.count(BLACK, 0, 80, WIDTH, 16) != count
+        || pixels.count(BLACK, 10, 100, 8 * 16, 32) != count * 4
+        || pixels.count(BLACK, 0, 96, WIDTH, 40) != count * 4
+        || pixels.count(BLACK, 10, 136, 8 * 24, 48) != count * 9
+        || pixels.count(BLACK, 0, 136, WIDTH, 56) != count * 9
+    {
+        return Err("the strings do not have the pixels that they should");
+    }
+    Ok(())
+}
+
 /// Runs the bitmap app and checks the screen. No other task runs
 /// between the two reads of the screen: the app makes no system call
 /// that lets the OS do its own work, and this task does not await in
@@ -161,7 +179,8 @@ fn run_and_check() -> Result<()> {
             }
         }
     }
-    check_shapes(&after)
+    check_shapes(&after)?;
+    check_strings(&after)
 }
 
 async fn app_bitmap_test() -> Result<()> {
