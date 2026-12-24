@@ -1,6 +1,8 @@
 use crate::app::exit_current_app;
 use crate::app::yield_to_os;
 use crate::error;
+use crate::graphics::draw_point;
+use crate::gui::GLOBAL_VRAM;
 use crate::input::KeyInput;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::keyboard::KeyEvent;
@@ -16,6 +18,7 @@ use core::str;
 // back in RAX.
 pub const SYSCALL_EXIT: u64 = 0;
 pub const SYSCALL_PRINT: u64 = 1;
+pub const SYSCALL_DRAW_POINT: u64 = 2;
 pub const SYSCALL_READ_KEY: u64 = 4;
 
 // What a system call returns when it fails. No system call returns
@@ -50,6 +53,15 @@ fn sys_print(args: &[u64; 5]) -> Result<u64> {
     Ok(0)
 }
 
+/// Draws a point of the color args[2] (0xRRGGBB) at the pixel
+/// (args[0], args[1]) of the screen. Returns 0, or 1 when the pixel
+/// is out of the screen.
+fn sys_draw_point(args: &[u64; 5]) -> Result<u64> {
+    let (x, y, color) = (args[0] as i64, args[1] as i64, args[2] as u32);
+    let mut screen = GLOBAL_VRAM.lock();
+    Ok(draw_point(&mut *screen, color, x, y).is_err() as u64)
+}
+
 /// Returns a character that was typed, or 0 when there is none yet.
 /// An app that waits for a key calls this again and again, so the
 /// app gives the CPU to the OS here: the tasks of the OS, which read
@@ -71,6 +83,7 @@ pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
         SYSCALL_PRINT => sys_print(args),
+        SYSCALL_DRAW_POINT => sys_draw_point(args),
         SYSCALL_READ_KEY => sys_read_key(args),
         _ => Err("No such system call"),
     };
