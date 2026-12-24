@@ -353,6 +353,53 @@ mod tests {
         ];
         assert_eq!(run(&code), AppExit::Exited(7));
     }
+    /// Runs the print system call on `len` bytes at `ptr`, or on
+    /// "OK\n" in the app itself when `ptr` is None, and returns what
+    /// the system call returned.
+    fn run_print(ptr: Option<u64>, len: u32) -> i64 {
+        // mov edx, 1 (print)
+        // mov rsi, ptr / lea rsi, [rip + ok]; nop; nop; nop
+        // mov edi, len; syscall
+        // mov rsi, rax; xor edx, edx (exit); syscall
+        // ok: "OK\n"
+        #[rustfmt::skip]
+        let mut code = [
+            0xba, 0x01, 0x00, 0x00, 0x00,
+            0x48, 0x8d, 0x35, 0x11, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90,
+            0xbf, 0, 0, 0, 0,
+            0x0f, 0x05,
+            0x48, 0x89, 0xc6,
+            0x31, 0xd2,
+            0x0f, 0x05,
+            b'O', b'K', b'\n',
+        ];
+        if let Some(ptr) = ptr {
+            code[5..7].copy_from_slice(&[0x48, 0xbe]);
+            code[7..15].copy_from_slice(&ptr.to_le_bytes());
+        }
+        code[16..20].copy_from_slice(&len.to_le_bytes());
+        match run(&code) {
+            AppExit::Exited(code) => code,
+            e => panic!("unexpected exit: {e:?}"),
+        }
+    }
+    #[test_case]
+    fn print_takes_only_a_string_in_the_memory_of_the_app() {
+        assert_eq!(run_print(None, 3), 0);
+        // Memory of the OS
+        static OS_DATA: [u8; 4] = *b"OS!\n";
+        assert_eq!(run_print(Some(OS_DATA.as_ptr() as u64), 4), -1);
+        assert_eq!(run_print(Some(0), 1), -1);
+        assert_eq!(run_print(Some(u64::MAX), 2), -1);
+        // With no byte to print, the pointer may be anything.
+        assert_eq!(run_print(Some(0), 0), 0);
+    }
+    #[test_case]
+    fn hello0_app_prints_and_exits() {
+        let file = find_root_file("hello0").expect("hello0 is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+    }
     #[test_case]
     fn retcode_app_exits_with_its_number() {
         let file = find_root_file("retcode").expect("retcode is there");
