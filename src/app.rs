@@ -12,9 +12,12 @@ use crate::x86::PageAttr;
 use crate::x86::PAGE_SIZE;
 use alloc::alloc::alloc_zeroed;
 use alloc::alloc::dealloc;
+use alloc::vec::Vec;
 use core::alloc::Layout;
 use core::mem::size_of;
 use core::slice;
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering;
 
 /// Memory for an app: whole pages that are filled with zeros first,
 /// and go back to the OS on drop. Code in ring 3 can read and write
@@ -56,6 +59,35 @@ impl Drop for AppPages {
         set_page_attr(self.start(), self.end(), PageAttr::ReadWriteKernel);
         unsafe { dealloc(self.ptr, self.layout) }
     }
+}
+
+/// Lays out the arguments of an app as the bytes that the app reads.
+///
+/// The bytes start with their own number as a u64, since the app
+/// gets nothing but their address. Each argument follows as its
+/// length as a u64 and its bytes. All the numbers are little-endian.
+/// For example, the arguments ["zero", "one"] become 31 bytes:
+/// 31, 4, "zero", 3, "one".
+pub fn serialize_args(args: &[&str]) -> Vec<u8> {
+    let size = args
+        .iter()
+        .map(|arg| size_of::<u64>() + arg.len())
+        .sum::<usize>()
+        + size_of::<u64>();
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend((size as u64).to_le_bytes());
+    for arg in args {
+        bytes.extend((arg.len() as u64).to_le_bytes());
+        bytes.extend(arg.as_bytes());
+    }
+    bytes
+}
+
+// The address of the arguments of the app that is running, or 0 when
+// no app is running. The get_args_region system call returns this.
+static ARGS_REGION: AtomicU64 = AtomicU64::new(0);
+pub fn args_region() -> u64 {
+    ARGS_REGION.load(Ordering::Relaxed)
 }
 
 const STACK_SIZE: usize = 1024 * 1024;
@@ -138,10 +170,25 @@ impl LoadedApp {
     /// Runs the app in ring 3 from its entry point, and returns why
     /// it stopped.
     pub fn run(&self) -> Result<AppExit> {
+        self.run_with_args(&[])
+    }
+    /// Runs the app like run(), with the words of the command line
+    /// that started it. The first of them is the name of the app.
+    pub fn run_with_args(&self, args: &[&str]) -> Result<AppExit> {
         let stack = AppPages::alloc(STACK_SIZE)?;
+        // The app reads the arguments in ring 3, so they go into
+        // pages of their own.
+        let args = serialize_args(args);
+        let mut region = AppPages::alloc(args.len())?;
+        region.as_mut_slice()[..args.len()].copy_from_slice(&args);
+        let last = ARGS_REGION.swap(region.start(), Ordering::Relaxed);
         // SAFETY: The entry point and the stack are in the pages
         // that are given to ring 3, and nothing else is.
-        unsafe { run_in_user_mode(self.entry, stack.end()) }
+        let exit = unsafe { run_in_user_mode(self.entry, stack.end()) };
+        // When another app was running, this one did not start, and
+        // that one still needs its arguments.
+        ARGS_REGION.store(last, Ordering::Relaxed);
+        exit
     }
 }
 
@@ -158,7 +205,6 @@ mod tests {
     use crate::input::GLOBAL_INPUT_MANAGER;
     use crate::keyboard::KeyEvent;
     use crate::x86::is_user_range;
-    use alloc::vec::Vec;
 
     // Where the only segment of the file below asks to be put.
     const VADDR: u64 = 0x1000;
@@ -346,6 +392,50 @@ mod tests {
         assert_eq!(run_print(Some(OS_DATA.as_ptr() as u64), 4), -1);
         assert_eq!(run_print(Some(0), 1), -1);
         assert_eq!(run_print(Some(u64::MAX), 2), -1);
+    }
+    #[test_case]
+    fn args_are_laid_out_with_their_lengths() {
+        let mut expected = Vec::new();
+        expected.extend(31u64.to_le_bytes());
+        expected.extend(4u64.to_le_bytes());
+        expected.extend(b"zero");
+        expected.extend(3u64.to_le_bytes());
+        expected.extend(b"one");
+        assert_eq!(serialize_args(&["zero", "one"]), expected);
+        assert_eq!(serialize_args(&[]), 8u64.to_le_bytes());
+        assert_eq!(serialize_args(&[""]).len(), 16);
+    }
+    #[test_case]
+    fn app_gets_its_args_with_the_get_args_region_system_call() {
+        // mov edx, 6 (get_args_region); syscall
+        // mov rsi, [rax]; add rsi, [rax + 8]; movzx eax, byte [rax + 16]
+        // add rsi, rax; xor edx, edx (exit); syscall
+        #[rustfmt::skip]
+        let code = [
+            0xba, 0x06, 0x00, 0x00, 0x00,
+            0x0f, 0x05,
+            0x48, 0x8b, 0x30,
+            0x48, 0x03, 0x70, 0x08,
+            0x0f, 0xb6, 0x40, 0x10,
+            0x48, 0x01, 0xc6,
+            0x31, 0xd2,
+            0x0f, 0x05,
+        ];
+        let (file, _) = build_elf(&code, &[]);
+        let app = LoadedApp::load(&file).expect("load failed");
+        // The size of the bytes, the length of the first argument and
+        // its first byte
+        assert_eq!(
+            app.run_with_args(&["zero", "one"]),
+            Ok(AppExit::Exited(31 + 4 + b'z' as i64))
+        );
+        // With no argument, there are still the bytes of the size.
+        assert_eq!(args_region(), 0);
+        let code = &code[..10];
+        let exit = [0x31, 0xd2, 0x0f, 0x05];
+        let (file, _) = build_elf(&[code, &exit].concat(), &[]);
+        let app = LoadedApp::load(&file).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(8)));
     }
     #[test_case]
     fn hello0_app_prints_and_exits() {
