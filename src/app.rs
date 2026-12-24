@@ -490,6 +490,14 @@ mod tests {
         assert_eq!(app.run(), Ok(AppExit::Exited(0)));
     }
     #[test_case]
+    fn window_app_ends_when_q_is_typed() {
+        GLOBAL_INPUT_MANAGER
+            .push_key_input(KeyInput::Down(KeyEvent::Char('q')));
+        let file = find_root_file("window").expect("window is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+    }
+    #[test_case]
     fn squares_app_allocates_memory() {
         let file = find_root_file("squares").expect("squares is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
