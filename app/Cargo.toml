@@ -3,7 +3,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "draw", "hacked", "hello0", "paint", "readkey", "retcode", "squares",
+    "args", "draw", "hacked", "hello0", "paint", "readkey", "retcode",
+    "squares",
 ]
 
 [profile.release]
