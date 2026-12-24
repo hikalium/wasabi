@@ -93,24 +93,28 @@ impl Executor {
     fn enqueue(&mut self, task: Task<()>) {
         self.task_queue().push_back(task)
     }
-    fn run(executor: &Mutex<Option<Self>>) -> ! {
-        loop {
-            let task =
-                executor.lock().as_mut().map(|e| e.task_queue().pop_front());
-            if let Some(Some(mut task)) = task {
-                let waker = no_op_waker();
-                let mut context = Context::from_waker(&waker);
-                match task.poll(&mut context) {
-                    Poll::Ready(result) => {
-                        info!("Task completed: {:?}: {:?}", task, result);
-                    }
-                    Poll::Pending => {
-                        if let Some(e) = executor.lock().as_mut() {
-                            e.task_queue().push_back(task)
-                        }
+    /// Polls the task at the front of the queue once, and puts it
+    /// back at the end unless it has completed.
+    fn run_one(executor: &Mutex<Option<Self>>) {
+        let task = executor.lock().as_mut().map(|e| e.task_queue().pop_front());
+        if let Some(Some(mut task)) = task {
+            let waker = no_op_waker();
+            let mut context = Context::from_waker(&waker);
+            match task.poll(&mut context) {
+                Poll::Ready(result) => {
+                    info!("Task completed: {:?}: {:?}", task, result);
+                }
+                Poll::Pending => {
+                    if let Some(e) = executor.lock().as_mut() {
+                        e.task_queue().push_back(task)
                     }
                 }
             }
+        }
+    }
+    fn run(executor: &Mutex<Option<Self>>) -> ! {
+        loop {
+            Self::run_one(executor)
         }
     }
 }
@@ -281,6 +285,20 @@ static GLOBAL_EXECUTOR: Mutex<Option<Executor>> = Mutex::new(None);
 pub fn spawn_global(future: impl Future<Output = Result<()>> + 'static) {
     let task = Task::new(future);
     GLOBAL_EXECUTOR.lock().get_or_insert_default().enqueue(task);
+}
+/// Polls every task in the global queue once. This is for code that
+/// has to wait in the middle of a task where it cannot await, such as
+/// a system call of an app. The task that calls this is out of the
+/// queue while it is polled, so it is not polled again from here.
+pub fn poll_global_tasks_once() {
+    let count = GLOBAL_EXECUTOR
+        .lock()
+        .as_mut()
+        .map(|e| e.task_queue().len())
+        .unwrap_or(0);
+    for _ in 0..count {
+        Executor::run_one(&GLOBAL_EXECUTOR);
+    }
 }
 pub fn start_global_executor() -> ! {
     Executor::run(&GLOBAL_EXECUTOR);

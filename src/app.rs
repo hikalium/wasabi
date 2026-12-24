@@ -154,6 +154,9 @@ mod tests {
     use crate::elf::PT_DYNAMIC;
     use crate::elf::PT_LOAD;
     use crate::fs::find_root_file;
+    use crate::input::KeyInput;
+    use crate::input::GLOBAL_INPUT_MANAGER;
+    use crate::keyboard::KeyEvent;
     use crate::x86::is_user_range;
     use alloc::vec::Vec;
 
@@ -349,6 +352,29 @@ mod tests {
         let file = find_root_file("hello0").expect("hello0 is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
         assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+    }
+    #[test_case]
+    fn readkey_app_reads_the_keys_until_q() {
+        // No task runs in the unit tests, so type the keys in advance.
+        for k in [
+            KeyInput::Down(KeyEvent::Char('a')),
+            KeyInput::Up(KeyEvent::Char('a')),
+            KeyInput::Down(KeyEvent::ShiftLeft),
+            KeyInput::Down(KeyEvent::Enter),
+            KeyInput::Down(KeyEvent::Char('q')),
+            KeyInput::Down(KeyEvent::Char('z')),
+        ] {
+            GLOBAL_INPUT_MANAGER.push_key_input(k);
+        }
+        let file = find_root_file("readkey").expect("readkey is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+        // The app has taken the keys up to q and nothing more.
+        assert_eq!(
+            GLOBAL_INPUT_MANAGER.pop_key_input(),
+            Some(KeyInput::Down(KeyEvent::Char('z')))
+        );
+        assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
     }
     #[test_case]
     fn retcode_app_exits_with_its_number() {
