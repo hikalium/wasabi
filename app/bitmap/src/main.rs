@@ -3,6 +3,7 @@
 
 use noli::bitmap::bitmap_draw_line;
 use noli::bitmap::bitmap_draw_rect;
+use noli::bitmap::bitmap_draw_string;
 use noli::bitmap::BitmapBuffer;
 use noli::prelude::*;
 
@@ -16,7 +17,7 @@ const BLUE: u32 = 0x0000ff;
 const LEFT: i64 = 100;
 const TOP: i64 = 100;
 const WIDTH: i64 = 240;
-const HEIGHT: i64 = 80;
+const HEIGHT: i64 = 192;
 
 fn draw_shapes(bitmap: &mut BitmapBuffer) -> Result<()> {
     bitmap_draw_rect(bitmap, BLUE, 10, 10, 60, 60)?;
@@ -25,10 +26,17 @@ fn draw_shapes(bitmap: &mut BitmapBuffer) -> Result<()> {
     bitmap_draw_line(bitmap, BLACK, 150, 10, 160, 70)
 }
 
+fn draw_strings(bitmap: &mut BitmapBuffer) -> Result<()> {
+    bitmap_draw_string(bitmap, BLACK, 10, 80, "WasabiOS", 1)?;
+    bitmap_draw_string(bitmap, BLACK, 10, 100, "WasabiOS", 2)?;
+    bitmap_draw_string(bitmap, BLACK, 10, 136, "WasabiOS", 3)
+}
+
 fn main() -> Result<()> {
     let mut bitmap = BitmapBuffer::new(WIDTH, HEIGHT);
     bitmap_draw_rect(&mut bitmap, WHITE, 0, 0, WIDTH, HEIGHT)?;
     draw_shapes(&mut bitmap)?;
+    draw_strings(&mut bitmap)?;
     // Send the picture to the screen, one pixel at a time.
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
