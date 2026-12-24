@@ -4,12 +4,14 @@ use crate::error;
 use crate::graphics::draw_point;
 use crate::gui::GLOBAL_VRAM;
 use crate::input::KeyInput;
+use crate::input::MouseEvent;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::keyboard::KeyEvent;
 use crate::print;
 use crate::result::Result;
 use crate::x86::is_user_range;
 use crate::x86::AppExit;
+use core::mem::size_of;
 use core::slice;
 use core::str;
 
@@ -20,6 +22,7 @@ pub const SYSCALL_EXIT: u64 = 0;
 pub const SYSCALL_PRINT: u64 = 1;
 pub const SYSCALL_DRAW_POINT: u64 = 2;
 pub const SYSCALL_READ_KEY: u64 = 4;
+pub const SYSCALL_GET_MOUSE_EVENT: u64 = 5;
 
 // What a system call returns when it fails. No system call returns
 // this on success.
@@ -74,16 +77,96 @@ fn sys_read_key(_args: &[u64; 5]) -> Result<u64> {
     Ok(0)
 }
 
+/// Writes the oldest mouse event that the app has not taken yet,
+/// which says where the mouse is and which buttons are down, to the
+/// MouseEvent at args[0], and returns 0. When there is no such
+/// event, writes nothing and returns 1. Like read_key, this gives
+/// the CPU to the OS first, whose tasks read the mouse.
+fn sys_get_mouse_event(args: &[u64; 5]) -> Result<u64> {
+    if !is_user_range(args[0], size_of::<MouseEvent>() as u64) {
+        return Err("Not in the memory of the app");
+    }
+    yield_to_os();
+    let Some(event) = GLOBAL_INPUT_MANAGER.pop_app_mouse_event() else {
+        return Ok(1);
+    };
+    // The app decides the address, so it may not be aligned.
+    unsafe { (args[0] as *mut MouseEvent).write_unaligned(event) }
+    Ok(0)
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
         SYSCALL_PRINT => sys_print(args),
         SYSCALL_DRAW_POINT => sys_draw_point(args),
         SYSCALL_READ_KEY => sys_read_key(args),
+        SYSCALL_GET_MOUSE_EVENT => sys_get_mouse_event(args),
         _ => Err("No such system call"),
     };
     result.unwrap_or_else(|e| {
         error!("syscall {op}: {e}");
         FAILED
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::AppPages;
+    use crate::input::MouseButtonState;
+    use crate::input::PointerPosition;
+
+    #[test_case]
+    fn get_mouse_event_gives_every_press_and_release_in_order() {
+        let pages = AppPages::alloc(1).expect("alloc failed");
+        let ptr = pages.start() as *mut MouseEvent;
+        let args = [pages.start(), 0, 0, 0, 0];
+        let read = || unsafe { ptr.read() };
+        let push = |x, y, l| {
+            let event = MouseEvent {
+                button: MouseButtonState::from_lrc(l, false, false),
+                position: PointerPosition::from_xy(x, y),
+            };
+            GLOBAL_INPUT_MANAGER.push_app_mouse_event(event);
+            event
+        };
+        GLOBAL_INPUT_MANAGER.clear_app_mouse_events();
+        let moved = push(123, 45, false);
+        assert_eq!(sys_get_mouse_event(&args), Ok(0));
+        assert_eq!(read(), moved);
+        // There is no event left, so nothing is written.
+        unsafe { ptr.write(MouseEvent::default()) }
+        assert_eq!(sys_get_mouse_event(&args), Ok(1));
+        assert_eq!(read(), MouseEvent::default());
+        // The mouse moves, and the button goes down and up, before
+        // the app looks again. The app still gets where the button
+        // went down and where it went up. Of the places that the
+        // pointer passed with the same buttons, it gets the last.
+        let first_move = push(1, 1, false);
+        push(2, 2, false);
+        let last_move = push(3, 3, false);
+        let pressed = push(3, 3, true);
+        push(4, 4, true);
+        let dragged = push(5, 5, true);
+        let released = push(5, 5, false);
+        for expected in [first_move, last_move, pressed, dragged, released] {
+            assert_eq!(sys_get_mouse_event(&args), Ok(0));
+            assert_eq!(read(), expected);
+        }
+        assert_eq!(sys_get_mouse_event(&args), Ok(1));
+        // An address in the memory of the OS, and one that leaves
+        // the pages of the app halfway
+        static mut OS_DATA: MouseEvent = MouseEvent {
+            button: MouseButtonState::from_lrc(false, false, false),
+            position: PointerPosition::from_xy(0, 0),
+        };
+        let kept = push(6, 6, false);
+        let os_data = unsafe { core::ptr::addr_of!(OS_DATA) } as u64;
+        assert!(sys_get_mouse_event(&[os_data, 0, 0, 0, 0]).is_err());
+        assert!(sys_get_mouse_event(&[pages.end() - 8, 0, 0, 0, 0]).is_err());
+        // A call that fails does not take the event away.
+        assert_eq!(sys_get_mouse_event(&args), Ok(0));
+        assert_eq!(read(), kept);
+    }
 }
