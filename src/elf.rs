@@ -237,6 +237,73 @@ pub fn dynamic_value(entries: &[Elf64Dyn], tag: i64) -> Option<u64> {
     entries.iter().find(|e| e.tag == tag).map(|e| e.value)
 }
 
+// [sysv_abi_0_99] Table 4.10: Relocation Types. The value to store is
+// B + A: the address where the file is loaded, plus the addend.
+pub const R_X86_64_RELATIVE: u32 = 8;
+
+// [elf64_1_5_2] Figure 5. ELF-64 Relocation Entries
+#[repr(packed)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Elf64Rela {
+    pub offset: u64, // r_offset
+    pub info: u64,   // r_info
+    pub addend: i64, // r_addend
+}
+const _: () = assert!(size_of::<Elf64Rela>() == 24);
+unsafe impl Sliceable for Elf64Rela {}
+impl Elf64Rela {
+    // ELF64_R_SYM of [elf64_1_5_2] 7. Relocations
+    pub fn symbol_index(&self) -> u32 {
+        (self.info >> 32) as u32
+    }
+    // ELF64_R_TYPE of [elf64_1_5_2] 7. Relocations
+    pub fn relocation_type(&self) -> u32 {
+        (self.info & 0xffff_ffff) as u32
+    }
+}
+
+impl Elf64Header {
+    // Returns the bytes of the file that a loader puts at `vaddr`.
+    fn data_at_vaddr<'a>(
+        &self,
+        file: &'a [u8],
+        vaddr: u64,
+        size: u64,
+    ) -> Result<&'a [u8]> {
+        self.load_segments(file)?
+            .iter()
+            .find_map(|segment| {
+                let offset = vaddr.checked_sub(segment.vaddr)?;
+                sub_slice(segment.data, offset, size)
+            })
+            .ok_or("ELF: address is not in the file")
+    }
+    // Copies the entries of the relocation table out of the file. The
+    // dynamic table says where the table is: DT_RELA is its address in
+    // memory, so the entries are in the segment that goes to that address.
+    // A file without DT_RELA has no entries.
+    pub fn relocations(&self, file: &[u8]) -> Result<Vec<Elf64Rela>> {
+        const ENTRY_SIZE: u64 = size_of::<Elf64Rela>() as u64;
+        let dynamic = self.dynamic_entries(file)?;
+        let Some(table_vaddr) = dynamic_value(&dynamic, DT_RELA) else {
+            return Ok(Vec::new());
+        };
+        let table_size = dynamic_value(&dynamic, DT_RELASZ);
+        let entry_size = dynamic_value(&dynamic, DT_RELAENT);
+        let (Some(table_size), Some(entry_size)) = (table_size, entry_size)
+        else {
+            return Err("ELF: relocation table has no size");
+        };
+        if entry_size != ENTRY_SIZE || table_size % ENTRY_SIZE != 0 {
+            return Err("ELF: unexpected size of relocation entries");
+        }
+        self.data_at_vaddr(file, table_vaddr, table_size)?
+            .chunks_exact(ENTRY_SIZE as usize)
+            .map(Elf64Rela::copy_from_slice)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,6 +657,68 @@ mod tests {
         assert_eq!(
             header.dynamic_entries(&file),
             Err("ELF: dynamic table is out of the file")
+        );
+    }
+
+    #[test_case]
+    fn relocations_reads_the_table_that_dt_rela_points_to() {
+        let file = tiny_elf();
+        let header = Elf64Header::parse(&file).unwrap();
+        let relocations = header.relocations(&file).unwrap();
+        assert_eq!(
+            relocations,
+            alloc::vec![Elf64Rela {
+                offset: 0x1118,
+                info: 8,
+                addend: 0x1110,
+            }]
+        );
+        assert_eq!(relocations[0].relocation_type(), R_X86_64_RELATIVE);
+        assert_eq!(relocations[0].symbol_index(), 0);
+    }
+
+    fn relocations_with(offset: usize, value: u64) -> Result<Vec<Elf64Rela>> {
+        let file = tiny_elf_with(offset, value);
+        let header = Elf64Header::parse(&file).unwrap();
+        header.relocations(&file)
+    }
+
+    #[test_case]
+    fn relocations_is_empty_without_dt_rela() {
+        // The dynamic table starts at 0x120 with the tag DT_RELA. This
+        // turns the tag into DT_NULL, which ends the table.
+        assert_eq!(relocations_with(0x120, 0), Ok(Vec::new()));
+    }
+
+    #[test_case]
+    fn relocations_rejects_a_table_that_is_not_as_the_file_says() {
+        // The fields of the dynamic table, which starts at 0x120.
+        const DT_RELA_VALUE: usize = 0x128;
+        const DT_RELASZ_TAG: usize = 0x130;
+        const DT_RELASZ_VALUE: usize = 0x138;
+        const DT_RELAENT_VALUE: usize = 0x148;
+        // The address is between the two segments.
+        assert_eq!(
+            relocations_with(DT_RELA_VALUE, 0x1000),
+            Err("ELF: address is not in the file")
+        );
+        // The table reaches over the end of the first segment.
+        assert_eq!(
+            relocations_with(DT_RELASZ_VALUE, 48),
+            Err("ELF: address is not in the file")
+        );
+        // DT_DEBUG takes the place of DT_RELASZ.
+        assert_eq!(
+            relocations_with(DT_RELASZ_TAG, 21),
+            Err("ELF: relocation table has no size")
+        );
+        assert_eq!(
+            relocations_with(DT_RELASZ_VALUE, 25),
+            Err("ELF: unexpected size of relocation entries")
+        );
+        assert_eq!(
+            relocations_with(DT_RELAENT_VALUE, 16),
+            Err("ELF: unexpected size of relocation entries")
         );
     }
 }
