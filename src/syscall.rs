@@ -3,13 +3,16 @@ use crate::executor::poll_global_tasks_once;
 use crate::graphics::draw_point;
 use crate::gui::GLOBAL_VRAM;
 use crate::input::KeyInput;
+use crate::input::MouseEvent;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::keyboard::KeyEvent;
+use crate::mutex::Mutex;
 use crate::print;
 use crate::result::Result;
 use crate::x86::is_user_range;
 use crate::x86::leave_user_mode;
 use crate::x86::AppExit;
+use core::mem::size_of;
 use core::slice;
 use core::str;
 
@@ -20,6 +23,7 @@ pub const SYSCALL_EXIT: u64 = 0;
 pub const SYSCALL_PRINT: u64 = 1;
 pub const SYSCALL_DRAW_POINT: u64 = 2;
 pub const SYSCALL_READ_KEY: u64 = 4;
+pub const SYSCALL_GET_MOUSE_EVENT: u64 = 5;
 
 // What a system call returns when it fails. No system call returns
 // this on success.
@@ -73,16 +77,84 @@ fn sys_read_key(_args: &[u64; 5]) -> Result<u64> {
     Ok(0)
 }
 
+// What the last get_mouse_event has told the app.
+static LAST_MOUSE_EVENT: Mutex<Option<MouseEvent>> = Mutex::new(None);
+
+/// Writes where the mouse is and which buttons are down to the
+/// MouseEvent at args[0], and returns 0. When nothing has changed
+/// since the last call, writes nothing and returns 1. Like read_key,
+/// this runs the tasks of the OS, which read the mouse.
+fn sys_get_mouse_event(args: &[u64; 5]) -> Result<u64> {
+    if !is_user_range(args[0], size_of::<MouseEvent>() as u64) {
+        return Err("Not in the memory of the app");
+    }
+    poll_global_tasks_once();
+    let event = GLOBAL_INPUT_MANAGER.current_mouse_state();
+    if LAST_MOUSE_EVENT.lock().replace(event) == Some(event) {
+        return Ok(1);
+    }
+    // The app decides the address, so it may not be aligned.
+    unsafe { (args[0] as *mut MouseEvent).write_unaligned(event) }
+    Ok(0)
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
         SYSCALL_PRINT => sys_print(args),
         SYSCALL_DRAW_POINT => sys_draw_point(args),
         SYSCALL_READ_KEY => sys_read_key(args),
+        SYSCALL_GET_MOUSE_EVENT => sys_get_mouse_event(args),
         _ => Err("No such system call"),
     };
     result.unwrap_or_else(|e| {
         error!("syscall {op}: {e}");
         FAILED
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::AppPages;
+    use crate::input::MouseButtonState;
+    use crate::input::PointerPosition;
+
+    #[test_case]
+    fn get_mouse_event_reports_each_change_once() {
+        let pages = AppPages::alloc(1).expect("alloc failed");
+        let ptr = pages.start() as *mut MouseEvent;
+        let args = [pages.start(), 0, 0, 0, 0];
+        let read = || unsafe { ptr.read() };
+        let set = |x, y, l| {
+            let event = MouseEvent {
+                button: MouseButtonState::from_lrc(l, false, false),
+                position: PointerPosition::from_xy(x, y),
+            };
+            GLOBAL_INPUT_MANAGER.set_current_mouse_state(event);
+            event
+        };
+        let moved = set(123, 45, false);
+        assert_eq!(sys_get_mouse_event(&args), Ok(0));
+        assert_eq!(read(), moved);
+        // Nothing has changed, so nothing is written.
+        unsafe { ptr.write(MouseEvent::default()) }
+        assert_eq!(sys_get_mouse_event(&args), Ok(1));
+        assert_eq!(read(), MouseEvent::default());
+        let pressed = set(123, 45, true);
+        assert_eq!(sys_get_mouse_event(&args), Ok(0));
+        assert_eq!(read(), pressed);
+        assert!(read().button.l());
+        // An address in the memory of the OS, and one that leaves
+        // the pages of the app halfway
+        static mut OS_DATA: MouseEvent = MouseEvent {
+            button: MouseButtonState::from_lrc(false, false, false),
+            position: PointerPosition::from_xy(0, 0),
+        };
+        set(1, 1, false);
+        let os_data = unsafe { core::ptr::addr_of!(OS_DATA) } as u64;
+        assert!(sys_get_mouse_event(&[os_data, 0, 0, 0, 0]).is_err());
+        assert!(sys_get_mouse_event(&[pages.end() - 8, 0, 0, 0, 0]).is_err());
+        assert_eq!(sys_get_mouse_event(&args), Ok(0));
+    }
 }
