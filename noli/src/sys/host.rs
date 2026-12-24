@@ -3,9 +3,12 @@
 //! This is for the unit tests: it has only what they need.
 extern crate std;
 
+use crate::sys::api::RawIpV4Addr;
 use crate::sys::api::SystemApi;
 #[cfg(test)]
 use std::cell::RefCell;
+use std::net::IpAddr;
+use std::net::ToSocketAddrs;
 #[cfg(test)]
 use std::string::String;
 
@@ -42,5 +45,20 @@ impl SystemApi for Api {
     }
     fn get_args_region() -> Option<&'static [u8]> {
         None
+    }
+    fn nslookup(host: &str, result: &mut [RawIpV4Addr]) -> i64 {
+        let Ok(addrs) = (host, 0).to_socket_addrs() else {
+            return -1;
+        };
+        let addrs = addrs.filter_map(|addr| match addr.ip() {
+            IpAddr::V4(ip) => Some(ip.octets()),
+            IpAddr::V6(_) => None,
+        });
+        let mut count = 0;
+        for (dst, addr) in result.iter_mut().zip(addrs) {
+            *dst = addr;
+            count += 1;
+        }
+        count
     }
 }
