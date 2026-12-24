@@ -7,8 +7,10 @@ use crate::executor::spawn_global;
 use crate::executor::yield_execution;
 use crate::font::get_glyph_width;
 use crate::graphics::draw_button;
+use crate::graphics::draw_line;
 use crate::graphics::draw_str_fg;
 use crate::graphics::fill_rect;
+use crate::graphics::Bitmap;
 use crate::graphics::Rect;
 use crate::gui::global_vram_resolutions;
 use crate::gui::GLOBAL_VRAM;
@@ -684,15 +686,99 @@ async fn demo_button_task() -> Result<()> {
     }
 }
 
+// Draws the part of a stroke that lies between two samples of the
+// mouse: a line from the old position to the new one, and only while
+// the left button is held down through both.
+fn draw_stroke<T: Bitmap>(
+    buf: &mut T,
+    color: u32,
+    prev: MouseEvent,
+    curr: MouseEvent,
+) {
+    if prev.button.l() && curr.button.l() {
+        let _ = draw_line(
+            buf,
+            color,
+            prev.position.x,
+            prev.position.y,
+            curr.position.x,
+            curr.position.y,
+        );
+    }
+}
+
+async fn demo_paint_task() -> Result<()> {
+    let mut prev = GLOBAL_INPUT_MANAGER.current_mouse_state();
+    loop {
+        let curr = GLOBAL_INPUT_MANAGER.current_mouse_state();
+        draw_stroke(&mut *GLOBAL_VRAM.lock(), 0xffffff, prev, curr);
+        prev = curr;
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(test)]
+mod paint_tests {
+    use super::draw_stroke;
+    use crate::bitmap::BitmapBuffer;
+    use crate::graphics::Bitmap;
+    use crate::input::MouseButtonState;
+    use crate::input::MouseEvent;
+    use crate::input::PointerPosition;
+
+    const COLOR: u32 = 0xffffff;
+
+    fn mouse(l: bool, x: i64, y: i64) -> MouseEvent {
+        MouseEvent {
+            button: MouseButtonState::from_lrc(l, false, false),
+            position: PointerPosition::from_xy(x, y),
+        }
+    }
+
+    fn count_drawn(buf: &mut BitmapBuffer) -> usize {
+        let mut n = 0;
+        for y in 0..buf.height() {
+            for x in 0..buf.width() {
+                if buf.pixel_at_mut(x, y).copied() == Some(COLOR) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test_case]
+    fn stroke_joins_two_samples_while_the_button_is_held() {
+        let mut buf = BitmapBuffer::new(8, 8, 8);
+        draw_stroke(&mut buf, COLOR, mouse(true, 1, 2), mouse(true, 5, 2));
+        // The far end is left for the next part of the stroke to draw.
+        for x in 1..5 {
+            assert_eq!(buf.pixel_at_mut(x, 2).copied(), Some(COLOR));
+        }
+        assert_eq!(count_drawn(&mut buf), 4);
+    }
+
+    #[test_case]
+    fn stroke_is_not_drawn_unless_the_button_is_held_throughout() {
+        for (prev, curr) in [(false, true), (true, false), (false, false)] {
+            let mut buf = BitmapBuffer::new(8, 8, 8);
+            draw_stroke(&mut buf, COLOR, mouse(prev, 1, 2), mouse(curr, 5, 2));
+            assert_eq!(count_drawn(&mut buf), 0);
+        }
+    }
+}
+
 pub fn run_cmd_demo(args: &[&str]) -> Result<()> {
     let subcmd = *args.get(1).unwrap_or(&"");
     match subcmd {
         "mouse" => spawn_global(demo_mouse_event_inject_task()),
         "button" => spawn_global(demo_button_task()),
+        "paint" => spawn_global(demo_paint_task()),
         _ => {
             info!("Usage:");
             info!("- demo mouse");
             info!("- demo button");
+            info!("- demo paint");
         }
     }
     Ok(())
