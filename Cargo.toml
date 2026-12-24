@@ -5,6 +5,7 @@ edition = "2021"
 
 [workspace]
 members = ["version_macro"]
+exclude = ["app"]
 
 [dependencies]
 version_macro = { path = "version_macro" }
