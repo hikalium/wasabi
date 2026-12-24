@@ -40,4 +40,7 @@ impl SystemApi for Api {
     fn noop() -> u64 {
         0
     }
+    fn get_args_region() -> Option<&'static [u8]> {
+        None
+    }
 }
