@@ -2,10 +2,13 @@ use crate::acpi::AcpiRsdpStruct;
 use crate::graphics::Bitmap;
 use crate::result::Result;
 use core::fmt;
+use core::mem::align_of;
 use core::mem::offset_of;
 use core::mem::size_of;
+use core::mem::zeroed;
 use core::ptr::null_mut;
 use core::slice;
+use core::str;
 
 type EfiVoid = u8;
 pub type EfiHandle = u64;
@@ -355,13 +358,76 @@ struct EfiFileProtocol {
     _revision: u64,
     _open: u64,
     close: extern "win64" fn(this: *mut EfiFileProtocol) -> EfiStatus,
+    _delete: u64,
+    read: extern "win64" fn(
+        this: *mut EfiFileProtocol,
+        buffer_size: *mut usize,
+        buffer: *mut u8,
+    ) -> EfiStatus,
 }
 const _: () = assert!(offset_of!(EfiFileProtocol, close) == 16);
+const _: () = assert!(offset_of!(EfiFileProtocol, read) == 32);
+
+// Enough for the long file names of FAT: 255 characters and a NUL.
+const EFI_FILE_NAME_SIZE: usize = 256;
+
+/// What the firmware knows about a file. Reading a directory gives one
+/// of these per entry.
+#[repr(C)]
+struct EfiFileInfo {
+    _size: u64,
+    _file_size: u64,
+    _physical_size: u64,
+    // CreateTime, LastAccessTime and ModificationTime, 16 bytes each.
+    _times: [u64; 6],
+    attribute: u64,
+    file_name: [u16; EFI_FILE_NAME_SIZE],
+}
+const _: () = assert!(offset_of!(EfiFileInfo, attribute) == 72);
+const _: () = assert!(offset_of!(EfiFileInfo, file_name) == 80);
+impl EfiFileInfo {
+    fn is_dir(&self) -> bool {
+        const EFI_FILE_DIRECTORY: u64 = 0x10;
+        self.attribute & EFI_FILE_DIRECTORY != 0
+    }
+    /// The file name in UTF-16, without the NUL that ends it.
+    fn file_name(&self) -> &[u16] {
+        let len = self.file_name.iter().position(|&unit| unit == 0);
+        &self.file_name[..len.unwrap_or(EFI_FILE_NAME_SIZE)]
+    }
+}
 
 /// A file or a directory that the firmware has opened. The firmware
 /// keeps it open until Close() is called, so call it on drop.
 pub struct EfiFileHandle {
     protocol: *mut EfiFileProtocol,
+}
+impl EfiFileHandle {
+    /// Reads into buf from where the last read ended, and returns the
+    /// number of bytes that were read.
+    fn read(&self, buf: &mut [u8]) -> Result<usize> {
+        let mut size = buf.len();
+        let status = unsafe {
+            ((*self.protocol).read)(self.protocol, &mut size, buf.as_mut_ptr())
+        };
+        if status != EfiStatus::SUCCESS {
+            return Err("Failed to read a file");
+        }
+        Ok(size)
+    }
+    /// Reads the next entry of a directory. Returns None after the last
+    /// one: the firmware reads zero bytes then.
+    fn read_dir_entry(&self) -> Result<Option<EfiFileInfo>> {
+        let mut info: EfiFileInfo = unsafe { zeroed() };
+        let buf = unsafe {
+            slice::from_raw_parts_mut(
+                &mut info as *mut EfiFileInfo as *mut u8,
+                size_of::<EfiFileInfo>(),
+            )
+        };
+        let size = self.read(buf)?;
+        Ok((size != 0).then_some(info))
+    }
 }
 impl Drop for EfiFileHandle {
     fn drop(&mut self) {
@@ -403,6 +469,62 @@ pub fn open_root_dir(
         return Err("Failed to open the volume");
     }
     Ok(EfiFileHandle { protocol: root_dir })
+}
+
+/// A file in the root directory of the boot volume.
+#[derive(Clone, Copy)]
+pub struct RootFile {
+    name: &'static str,
+}
+impl RootFile {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+// AllocatePool() aligns the memory to 8 bytes.
+const _: () = assert!(align_of::<RootFile>() <= 8);
+
+/// Writes a UTF-16 string into buf as UTF-8. One unit of UTF-16 becomes
+/// 3 bytes at most, so buf must have 3 bytes for each unit.
+fn utf16_to_utf8<'a>(utf16: &[u16], buf: &'a mut [u8]) -> Result<&'a str> {
+    let mut len = 0;
+    for c in char::decode_utf16(utf16.iter().copied()) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        len += c.encode_utf8(&mut buf[len..]).len();
+    }
+    let buf: &'a [u8] = buf;
+    str::from_utf8(&buf[..len]).or(Err("Failed to convert to UTF-8"))
+}
+
+/// Reads the root directory of the volume that the OS was loaded from.
+/// What it returns is in memory that stays after the boot services.
+pub fn read_root_files(
+    image_handle: EfiHandle,
+    efi_system_table: &EfiSystemTable,
+) -> Result<&'static [RootFile]> {
+    const MAX_FILES: usize = 32;
+    let boot_services = efi_system_table.boot_services();
+    let root_dir = open_root_dir(image_handle, efi_system_table)?;
+    let files = boot_services
+        .allocate_loader_data(size_of::<RootFile>() * MAX_FILES)?
+        .as_mut_ptr() as *mut RootFile;
+    let mut count = 0;
+    while let Some(info) = root_dir.read_dir_entry()? {
+        if info.is_dir() {
+            continue;
+        }
+        if count == MAX_FILES {
+            return Err("Too many files in the root directory");
+        }
+        let name = info.file_name();
+        let buf = boot_services.allocate_loader_data(name.len() * 3)?;
+        let name = utf16_to_utf8(name, buf)?;
+        unsafe {
+            files.add(count).write(RootFile { name });
+        }
+        count += 1;
+    }
+    Ok(unsafe { slice::from_raw_parts(files, count) })
 }
 
 #[derive(Clone, Copy)]
@@ -541,10 +663,23 @@ mod tests {
         ROOT_DIR_CLOSE_COUNT.fetch_add(1, Ordering::SeqCst);
         EfiStatus::SUCCESS
     }
+    // Stands in for the firmware: the root directory has no entry.
+    extern "win64" fn fake_read_root_dir(
+        _this: *mut EfiFileProtocol,
+        buffer_size: *mut usize,
+        _buffer: *mut u8,
+    ) -> EfiStatus {
+        unsafe {
+            *buffer_size = 0;
+        }
+        EfiStatus::SUCCESS
+    }
     static FAKE_ROOT_DIR: EfiFileProtocol = EfiFileProtocol {
         _revision: 0,
         _open: 0,
         close: fake_close_root_dir,
+        _delete: 0,
+        read: fake_read_root_dir,
     };
     extern "win64" fn fake_open_volume(
         _this: *mut EfiSimpleFileSystemProtocol,
@@ -672,5 +807,23 @@ mod tests {
         let root_dir =
             open_root_dir(FAKE_NETWORK_IMAGE_HANDLE, &fake_system_table());
         assert!(root_dir.is_err());
+    }
+    #[test_case]
+    fn file_name_ends_before_the_nul() {
+        let mut info: EfiFileInfo = unsafe { zeroed() };
+        info.file_name[..4].copy_from_slice(&[0x68, 0x69, 0, 0x21]);
+        assert_eq!(info.file_name(), [0x68, 0x69]);
+    }
+    #[test_case]
+    fn utf16_to_utf8_converts_every_kind_of_char() {
+        let mut buf = [0u8; 9];
+        let ascii = [0x68, 0x69];
+        assert_eq!(utf16_to_utf8(&ascii, &mut buf), Ok("hi"));
+        let kana = [0x308F, 0x3055, 0x3073];
+        assert_eq!(utf16_to_utf8(&kana, &mut buf), Ok("わさび"));
+        let surrogate_pair = [0xD83C, 0xDF63];
+        assert_eq!(utf16_to_utf8(&surrogate_pair, &mut buf), Ok("\u{1F363}"));
+        let broken_pair = [0x61, 0xD83C, 0x62];
+        assert_eq!(utf16_to_utf8(&broken_pair, &mut buf), Ok("a\u{FFFD}b"));
     }
 }
