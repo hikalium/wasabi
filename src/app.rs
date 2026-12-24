@@ -385,6 +385,13 @@ mod tests {
         assert_eq!(app.run(), Ok(AppExit::Exited(0)));
     }
     #[test_case]
+    fn squares_app_allocates_memory() {
+        let file = find_root_file("squares").expect("squares is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        // 1 + 4 + 9 + ... + 100
+        assert_eq!(app.run(), Ok(AppExit::Exited(385)));
+    }
+    #[test_case]
     fn retcode_app_exits_with_its_number() {
         let file = find_root_file("retcode").expect("retcode is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
