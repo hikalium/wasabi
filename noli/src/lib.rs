@@ -10,4 +10,5 @@ pub mod font;
 pub mod net;
 pub mod prelude;
 pub mod print;
+pub mod rect;
 pub mod sys;
