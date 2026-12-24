@@ -1,4 +1,5 @@
 use crate::graphics::BitmapTextWriter;
+use crate::gui::Screen;
 use crate::gui::GLOBAL_VRAM;
 use crate::mutex::Mutex;
 use crate::serial::SerialPort;
@@ -8,7 +9,7 @@ use core::fmt;
 use core::mem::size_of;
 use core::slice;
 
-static GLOBAL_PRINTER: Mutex<BitmapTextWriter<VramBufferInfo>> =
+static GLOBAL_PRINTER: Mutex<BitmapTextWriter<Screen<VramBufferInfo>>> =
     Mutex::new(BitmapTextWriter::new(&GLOBAL_VRAM));
 
 // Mirrors `print!`/`println!` output into the TCP socket's tx queue
