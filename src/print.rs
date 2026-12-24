@@ -9,8 +9,12 @@ use core::fmt;
 use core::mem::size_of;
 use core::slice;
 
+// The console has this many lines at the bottom of the screen. The
+// rest of the screen is for what the apps draw: a window of an app
+// stays as it is while lines are printed.
+const CONSOLE_LINES: i64 = 12;
 static GLOBAL_PRINTER: Mutex<BitmapTextWriter<Screen<VramBufferInfo>>> =
-    Mutex::new(BitmapTextWriter::new(&GLOBAL_VRAM));
+    Mutex::new(BitmapTextWriter::new_at_bottom(&GLOBAL_VRAM, CONSOLE_LINES));
 
 // Mirrors `print!`/`println!` output into the TCP socket's tx queue
 // when a connection is Established. `push_tx_bytes` is itself a no-op
@@ -33,6 +37,11 @@ pub fn global_print(args: fmt::Arguments) {
 /// Where on the screen the next printed char will go, in pixels.
 pub fn cursor_position() -> (i64, i64) {
     GLOBAL_PRINTER.lock().cursor()
+}
+
+/// The y of the first line of the console on the screen, in pixels.
+pub fn console_top() -> i64 {
+    GLOBAL_PRINTER.lock().top()
 }
 
 /// Print path used from the `#[panic_handler]`. Always reaches the
