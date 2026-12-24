@@ -38,6 +38,10 @@ pub struct MouseEvent {
     pub position: PointerPosition,
 }
 
+/// An IPv4 address as the OS takes and gives it: its four parts in
+/// the order they are written.
+pub type RawIpV4Addr = [u8; 4];
+
 /// The system calls, as functions. A function that is left as it is
 /// here stops the app: the implementation does not have it.
 pub trait SystemApi {
@@ -74,6 +78,13 @@ pub trait SystemApi {
     /// of the app, or None when there are none. args::from_env()
     /// reads the arguments out of them.
     fn get_args_region() -> Option<&'static [u8]> {
+        unimplemented!()
+    }
+    /// Looks up `host`, a name such as "example.com" or an address
+    /// such as "10.0.2.15", and writes its addresses to `result`.
+    /// Returns how many addresses it has written, or a negative
+    /// number when none was found.
+    fn nslookup(_host: &str, _result: &mut [RawIpV4Addr]) -> i64 {
         unimplemented!()
     }
 }
