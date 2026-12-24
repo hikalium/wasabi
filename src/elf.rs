@@ -138,6 +138,58 @@ impl Elf64Header {
     }
 }
 
+// A segment to put in memory before the program runs: `data` goes to
+// `vaddr`, and the rest of the `mem_size` bytes is filled with zeros.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadSegment<'a> {
+    pub vaddr: u64,
+    pub mem_size: u64,
+    pub data: &'a [u8],
+    pub readable: bool,
+    pub writable: bool,
+    pub executable: bool,
+}
+
+impl Elf64Header {
+    // Picks the PT_LOAD entries out of the program header table, and checks
+    // that each of them fits in the file and in the address space.
+    pub fn load_segments<'a>(
+        &self,
+        file: &'a [u8],
+    ) -> Result<Vec<LoadSegment<'a>>> {
+        let mut segments = Vec::new();
+        for ph in self.program_headers(file)? {
+            if ph.segment_type != PT_LOAD {
+                continue;
+            }
+            // [elf_1_2] Book I, 2. Program Loading and Dynamic Linking,
+            // Program Header, PT_LOAD: "The file size may not be larger
+            // than the memory size."
+            if ph.file_size > ph.mem_size {
+                return Err(
+                    "ELF: segment is larger in the file than in memory",
+                );
+            }
+            if ph.vaddr.checked_add(ph.mem_size).is_none() {
+                return Err(
+                    "ELF: segment goes over the end of the address space",
+                );
+            }
+            let data = sub_slice(file, ph.offset, ph.file_size)
+                .ok_or("ELF: segment is out of the file")?;
+            segments.push(LoadSegment {
+                vaddr: ph.vaddr,
+                mem_size: ph.mem_size,
+                data,
+                readable: ph.flags & PF_R != 0,
+                writable: ph.flags & PF_W != 0,
+                executable: ph.flags & PF_X != 0,
+            });
+        }
+        Ok(segments)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,9 +286,10 @@ mod tests {
         assert_eq!(parse_with_byte(18, 3), Err("ELF: not for x86-64"));
     }
 
-    // FILE_HEADER and the program header table that it points to, as
-    // `readelf -l` shows it: a segment of code, a segment of data, and the
-    // dynamic table, which is a part of the segment of data.
+    // A whole program for Linux: FILE_HEADER, the program header table that
+    // it points to, as `readelf -l` shows it, and the two segments that the
+    // table describes. The segment of code starts at the top of the file.
+    // The segment of data ends with the dynamic table.
     fn tiny_elf() -> Vec<u8> {
         #[rustfmt::skip]
         const PROGRAM_HEADERS: [u8; 168] = [
@@ -265,7 +318,49 @@ mod tests {
             0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_memsz
             0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_align
         ];
-        [&FILE_HEADER[..], &PROGRAM_HEADERS].concat()
+        // One relocation entry: the address of the exit code, which is
+        // 0x1110 plus the address where the file is loaded, goes to 0x1118.
+        #[rustfmt::skip]
+        const RELOCATIONS: [u8; 24] = [
+            0x18, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // r_offset
+            0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // r_info
+            0x10, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // r_addend
+        ];
+        // exit() with the exit code that is in the segment of data. The
+        // code finds it relative to itself, so it works at any address when
+        // both segments are where the table says.
+        #[rustfmt::skip]
+        const CODE: [u8; 16] = [
+            0x8b, 0x3d, 0x0a, 0x10, 0x00, 0x00, // mov edi, [rip + 0x100a]
+            0xb8, 0x3c, 0x00, 0x00, 0x00, // mov eax, 60
+            0x0f, 0x05, // syscall
+            0x00, 0x00, 0x00, // padding
+        ];
+        #[rustfmt::skip]
+        const DATA: [u8; 16] = [
+            0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // the exit code
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // for its address
+        ];
+        #[rustfmt::skip]
+        const DYNAMIC: [u8; 64] = [
+            0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // DT_RELA
+            0xe8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // = 0xe8
+            0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // DT_RELASZ
+            0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // = 24
+            0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // DT_RELAENT
+            0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // = 24
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // DT_NULL
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // = 0
+        ];
+        [
+            &FILE_HEADER[..],
+            &PROGRAM_HEADERS,
+            &RELOCATIONS,
+            &CODE,
+            &DATA,
+            &DYNAMIC,
+        ]
+        .concat()
     }
 
     #[test_case]
@@ -333,6 +428,74 @@ mod tests {
         assert_eq!(
             header.program_headers(&file),
             Err("ELF: unexpected size of a program header")
+        );
+    }
+
+    #[test_case]
+    fn load_segments_picks_the_segments_to_load() {
+        let file = tiny_elf();
+        let header = Elf64Header::parse(&file).unwrap();
+        assert_eq!(
+            header.load_segments(&file),
+            Ok(alloc::vec![
+                LoadSegment {
+                    vaddr: 0,
+                    mem_size: 0x110,
+                    data: &file[..0x110],
+                    readable: true,
+                    writable: false,
+                    executable: true,
+                },
+                LoadSegment {
+                    vaddr: 0x1110,
+                    mem_size: 0x60,
+                    data: &file[0x110..],
+                    readable: true,
+                    writable: true,
+                    executable: false,
+                },
+            ])
+        );
+    }
+
+    // tiny_elf() with the 8 bytes at `offset` replaced.
+    fn tiny_elf_with(offset: usize, value: u64) -> Vec<u8> {
+        let mut file = tiny_elf();
+        file[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        file
+    }
+
+    fn load_segments_error_with(
+        offset: usize,
+        value: u64,
+    ) -> Option<&'static str> {
+        let file = tiny_elf_with(offset, value);
+        let header = Elf64Header::parse(&file).unwrap();
+        header.load_segments(&file).err()
+    }
+
+    #[test_case]
+    fn load_segments_rejects_segments_that_do_not_fit() {
+        // The fields of the second program header, which starts at 0x78.
+        const P_OFFSET: usize = 0x80;
+        const P_VADDR: usize = 0x88;
+        const P_FILESZ: usize = 0x98;
+        const P_MEMSZ: usize = 0xa0;
+        assert_eq!(
+            load_segments_error_with(P_MEMSZ, 0x4f),
+            Some("ELF: segment is larger in the file than in memory")
+        );
+        assert_eq!(
+            load_segments_error_with(P_VADDR, u64::MAX - 0x5f),
+            Some("ELF: segment goes over the end of the address space")
+        );
+        assert_eq!(
+            load_segments_error_with(P_FILESZ, 0x51),
+            Some("ELF: segment is out of the file")
+        );
+        assert_eq!(
+            load_segments_error_with(P_OFFSET, u64::MAX),
+            Some("ELF: segment is out of the file")
         );
     }
 }
