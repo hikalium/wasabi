@@ -1269,6 +1269,18 @@ pub fn load_kernel_data_segments() {
     }
 }
 
+/// Puts the data segment of the apps back into the segment registers,
+/// to go on with an app after the OS has run in the meantime. SS is
+/// not for this function: SYSRETQ and IRETQ load it for the app.
+pub fn load_user_data_segments() {
+    unsafe {
+        write_es(USER_DS);
+        write_ds(USER_DS);
+        write_fs(USER_DS);
+        write_gs(USER_DS);
+    }
+}
+
 /// The registers of the app at a SYSCALL, in the order that
 /// asm_syscall_entry pushes them.
 #[repr(C)]
