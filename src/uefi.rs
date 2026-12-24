@@ -33,6 +33,13 @@ const EFI_LOADED_IMAGE_PROTOCOL_GUID: EfiGuid = EfiGuid {
     data3: [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
 };
 
+const EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data0: 0x964e5b22,
+    data1: 0x6459,
+    data2: 0x11d2,
+    data3: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
 const EFI_ACPI_TABLE_GUID: EfiGuid = EfiGuid {
     data0: 0x8868e871,
     data1: 0xe4f1,
@@ -315,11 +322,16 @@ fn locate_graphic_protocol<'a>(
     Ok(unsafe { &*graphic_output_protocol })
 }
 
+#[repr(C)]
 pub struct EfiLoadedImageProtocol {
-    _reserved: [u64; 8],
+    _reserved0: [u64; 3],
+    device_handle: EfiHandle,
+    _reserved1: [u64; 4],
     pub image_base: u64,
     pub image_size: u64,
 }
+const _: () = assert!(offset_of!(EfiLoadedImageProtocol, device_handle) == 24);
+const _: () = assert!(offset_of!(EfiLoadedImageProtocol, image_base) == 64);
 
 pub fn locate_loaded_image_protocol(
     image_handle: EfiHandle,
@@ -336,6 +348,61 @@ pub fn locate_loaded_image_protocol(
         return Err("Failed to locate graphics output protocol");
     }
     Ok(unsafe { &*graphic_output_protocol })
+}
+
+#[repr(C)]
+struct EfiFileProtocol {
+    _revision: u64,
+    _open: u64,
+    close: extern "win64" fn(this: *mut EfiFileProtocol) -> EfiStatus,
+}
+const _: () = assert!(offset_of!(EfiFileProtocol, close) == 16);
+
+/// A file or a directory that the firmware has opened. The firmware
+/// keeps it open until Close() is called, so call it on drop.
+pub struct EfiFileHandle {
+    protocol: *mut EfiFileProtocol,
+}
+impl Drop for EfiFileHandle {
+    fn drop(&mut self) {
+        // Close() closes the handle in all cases: there is no error to
+        // handle here.
+        let _ = unsafe { ((*self.protocol).close)(self.protocol) };
+    }
+}
+
+#[repr(C)]
+struct EfiSimpleFileSystemProtocol {
+    _revision: u64,
+    open_volume: extern "win64" fn(
+        this: *mut EfiSimpleFileSystemProtocol,
+        root: *mut *mut EfiFileProtocol,
+    ) -> EfiStatus,
+}
+
+/// Opens the root directory of the volume that the OS was loaded from.
+pub fn open_root_dir(
+    image_handle: EfiHandle,
+    efi_system_table: &EfiSystemTable,
+) -> Result<EfiFileHandle> {
+    let loaded_image =
+        locate_loaded_image_protocol(image_handle, efi_system_table)?;
+    let mut volume = null_mut::<EfiSimpleFileSystemProtocol>();
+    let status = (efi_system_table.boot_services.handle_protocol)(
+        loaded_image.device_handle,
+        &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        &mut volume as *mut *mut EfiSimpleFileSystemProtocol
+            as *mut *mut EfiVoid,
+    );
+    if status != EfiStatus::SUCCESS {
+        return Err("Failed to locate simple file system protocol");
+    }
+    let mut root_dir = null_mut::<EfiFileProtocol>();
+    let status = unsafe { ((*volume).open_volume)(volume, &mut root_dir) };
+    if status != EfiStatus::SUCCESS {
+        return Err("Failed to open the volume");
+    }
+    Ok(EfiFileHandle { protocol: root_dir })
 }
 
 #[derive(Clone, Copy)]
@@ -410,10 +477,16 @@ mod tests {
     use core::sync::atomic::Ordering;
 
     const EFI_INVALID_PARAMETER: EfiStatus = EfiStatus(0x8000_0000_0000_0002);
+    const EFI_UNSUPPORTED: EfiStatus = EfiStatus(0x8000_0000_0000_0003);
     const EFI_BUFFER_TOO_SMALL: EfiStatus = EfiStatus(0x8000_0000_0000_0005);
     const EFI_OUT_OF_RESOURCES: EfiStatus = EfiStatus(0x8000_0000_0000_0009);
     const FAKE_POOL_SIZE: usize = 16;
+    const FAKE_DISK_IMAGE_HANDLE: EfiHandle = 1;
+    const FAKE_DISK_HANDLE: EfiHandle = 2;
+    const FAKE_NETWORK_IMAGE_HANDLE: EfiHandle = 3;
+    const FAKE_NETWORK_HANDLE: EfiHandle = 4;
     static NEWEST_MAP_KEY: AtomicUsize = AtomicUsize::new(0);
+    static ROOT_DIR_CLOSE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     // Stands in for the firmware: every call hands out a new map key,
     // and reports the size of the map, which is one descriptor.
@@ -462,12 +535,69 @@ mod tests {
             EfiStatus::SUCCESS
         }
     }
-    extern "win64" fn fake_handle_protocol(
-        _handle: EfiHandle,
-        _protocol: *const EfiGuid,
-        _interface: *mut *mut EfiVoid,
+    extern "win64" fn fake_close_root_dir(
+        _this: *mut EfiFileProtocol,
     ) -> EfiStatus {
-        EFI_INVALID_PARAMETER
+        ROOT_DIR_CLOSE_COUNT.fetch_add(1, Ordering::SeqCst);
+        EfiStatus::SUCCESS
+    }
+    static FAKE_ROOT_DIR: EfiFileProtocol = EfiFileProtocol {
+        _revision: 0,
+        _open: 0,
+        close: fake_close_root_dir,
+    };
+    extern "win64" fn fake_open_volume(
+        _this: *mut EfiSimpleFileSystemProtocol,
+        root: *mut *mut EfiFileProtocol,
+    ) -> EfiStatus {
+        unsafe {
+            *root = &FAKE_ROOT_DIR as *const EfiFileProtocol as *mut _;
+        }
+        EfiStatus::SUCCESS
+    }
+    static FAKE_VOLUME: EfiSimpleFileSystemProtocol =
+        EfiSimpleFileSystemProtocol {
+            _revision: 0,
+            open_volume: fake_open_volume,
+        };
+    const fn fake_image_loaded_from(
+        device_handle: EfiHandle,
+    ) -> EfiLoadedImageProtocol {
+        EfiLoadedImageProtocol {
+            _reserved0: [0; 3],
+            device_handle,
+            _reserved1: [0; 4],
+            image_base: 0,
+            image_size: 0,
+        }
+    }
+    static FAKE_DISK_IMAGE: EfiLoadedImageProtocol =
+        fake_image_loaded_from(FAKE_DISK_HANDLE);
+    static FAKE_NETWORK_IMAGE: EfiLoadedImageProtocol =
+        fake_image_loaded_from(FAKE_NETWORK_HANDLE);
+    // Stands in for the firmware: knows one image that was loaded from
+    // a disk with a file system, and one that came from the network.
+    extern "win64" fn fake_handle_protocol(
+        handle: EfiHandle,
+        protocol: *const EfiGuid,
+        interface: *mut *mut EfiVoid,
+    ) -> EfiStatus {
+        let found = match (handle, unsafe { *protocol }) {
+            (FAKE_DISK_IMAGE_HANDLE, EFI_LOADED_IMAGE_PROTOCOL_GUID) => {
+                &FAKE_DISK_IMAGE as *const _ as *mut EfiVoid
+            }
+            (FAKE_NETWORK_IMAGE_HANDLE, EFI_LOADED_IMAGE_PROTOCOL_GUID) => {
+                &FAKE_NETWORK_IMAGE as *const _ as *mut EfiVoid
+            }
+            (FAKE_DISK_HANDLE, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID) => {
+                &FAKE_VOLUME as *const _ as *mut EfiVoid
+            }
+            _ => return EFI_UNSUPPORTED,
+        };
+        unsafe {
+            *interface = found;
+        }
+        EfiStatus::SUCCESS
     }
     extern "win64" fn fake_locate_protocol(
         _protocol: *const EfiGuid,
@@ -520,5 +650,27 @@ mod tests {
     fn allocate_loader_data_fails_when_the_firmware_has_no_memory() {
         let buf = FAKE_BOOT_SERVICES.allocate_loader_data(FAKE_POOL_SIZE + 1);
         assert!(buf.is_err());
+    }
+    #[test_case]
+    fn open_root_dir_opens_the_volume_that_the_image_came_from() {
+        let root_dir =
+            open_root_dir(FAKE_DISK_IMAGE_HANDLE, &fake_system_table())
+                .expect("the image came from a disk with a file system");
+        assert_eq!(
+            root_dir.protocol as *const EfiFileProtocol,
+            &FAKE_ROOT_DIR as *const EfiFileProtocol
+        );
+        let close_count = ROOT_DIR_CLOSE_COUNT.load(Ordering::SeqCst);
+        drop(root_dir);
+        assert_eq!(
+            ROOT_DIR_CLOSE_COUNT.load(Ordering::SeqCst),
+            close_count + 1
+        );
+    }
+    #[test_case]
+    fn open_root_dir_fails_when_the_image_did_not_come_from_a_volume() {
+        let root_dir =
+            open_root_dir(FAKE_NETWORK_IMAGE_HANDLE, &fake_system_table());
+        assert!(root_dir.is_err());
     }
 }
