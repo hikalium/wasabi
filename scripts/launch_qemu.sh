@@ -13,6 +13,7 @@ cp ${PATH_TO_EFI} mnt/EFI/BOOT/BOOTX64.EFI
 (cd app && env -u RUSTUP_TOOLCHAIN -u CARGO cargo build --quiet --release)
 find app/target/x86_64-unknown-none/release \
   -maxdepth 1 -type f -executable -exec cp {} mnt/ \;
+cp default/* mnt/
 set +e
 mkdir -p log
 
