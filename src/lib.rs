@@ -67,6 +67,7 @@ fn efi_main(
 ) {
     stack::run_on_os_stack(|| {
         fs::init_root_files(image_handle, efi_system_table);
+        ime::load_dict();
         init::init_basic_runtime(image_handle, efi_system_table);
         run_unit_tests()
     })
