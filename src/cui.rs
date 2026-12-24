@@ -582,12 +582,12 @@ pub fn run_cmd_readelf(args: &[&str]) -> Result<()> {
 // Starts the file as an app. The app runs as a task of its own, and
 // the foreground job that this leaves waits until that task ends: the
 // prompt comes back then.
-fn run_app(file: &[u8]) -> Result<()> {
+fn run_app(file: &[u8], args: &[&str]) -> Result<()> {
     let app = LoadedApp::load(file)?;
     let (start, end) = app.image_range();
     info!("app: loaded at {start:#X}..{end:#X}");
     info!("app: starting in ring 3 at {:#X}", app.entry());
-    let task = AppTask::new(app)?;
+    let task = AppTask::new(app, args)?;
     let is_done = Rc::new(Cell::new(false));
     let is_done_in_task = is_done.clone();
     spawn_global(async move {
@@ -639,7 +639,8 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             // What is not a command of the OS may be the name of an
             // app in the boot volume.
             _ => match find_root_file(cmd) {
-                Some(file) => run_app(file.data()),
+                // The words of the line are the arguments of the app.
+                Some(file) => run_app(file.data(), &args),
                 None => Err("Unknown command"),
             },
         }
