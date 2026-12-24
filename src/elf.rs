@@ -190,6 +190,53 @@ impl Elf64Header {
     }
 }
 
+// [elf64_1_5_2] Table 18. Dynamic Table Entries
+pub const DT_RELA: i64 = 7;
+pub const DT_RELASZ: i64 = 8;
+pub const DT_RELAENT: i64 = 9;
+
+// [elf64_1_5_2] Figure 8. Dynamic Table Structure
+#[repr(packed)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Elf64Dyn {
+    pub tag: i64,   // d_tag
+    pub value: u64, // d_un: d_val or d_ptr, as the tag says
+}
+const _: () = assert!(size_of::<Elf64Dyn>() == 16);
+unsafe impl Sliceable for Elf64Dyn {}
+
+impl Elf64Header {
+    // Copies the entries of the dynamic table out of the PT_DYNAMIC segment,
+    // up to the DT_NULL entry that ends the table. A file without the
+    // segment has no entries.
+    pub fn dynamic_entries(&self, file: &[u8]) -> Result<Vec<Elf64Dyn>> {
+        const DT_NULL: i64 = 0;
+        let program_headers = self.program_headers(file)?;
+        let Some(ph) = program_headers
+            .iter()
+            .find(|ph| ph.segment_type == PT_DYNAMIC)
+        else {
+            return Ok(Vec::new());
+        };
+        let table = sub_slice(file, ph.offset, ph.file_size)
+            .ok_or("ELF: dynamic table is out of the file")?;
+        let mut entries = Vec::new();
+        for data in table.chunks_exact(size_of::<Elf64Dyn>()) {
+            let entry = Elf64Dyn::copy_from_slice(data)?;
+            if entry.tag == DT_NULL {
+                break;
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+}
+
+// Returns the value of the first entry with `tag` in a dynamic table.
+pub fn dynamic_value(entries: &[Elf64Dyn], tag: i64) -> Option<u64> {
+    entries.iter().find(|e| e.tag == tag).map(|e| e.value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +543,53 @@ mod tests {
         assert_eq!(
             load_segments_error_with(P_OFFSET, u64::MAX),
             Some("ELF: segment is out of the file")
+        );
+    }
+
+    #[test_case]
+    fn dynamic_entries_reads_the_table_up_to_dt_null() {
+        let file = tiny_elf();
+        let header = Elf64Header::parse(&file).unwrap();
+        let dynamic = header.dynamic_entries(&file).unwrap();
+        assert_eq!(
+            dynamic,
+            alloc::vec![
+                Elf64Dyn {
+                    tag: DT_RELA,
+                    value: 0xe8,
+                },
+                Elf64Dyn {
+                    tag: DT_RELASZ,
+                    value: 24,
+                },
+                Elf64Dyn {
+                    tag: DT_RELAENT,
+                    value: 24,
+                },
+            ]
+        );
+        assert_eq!(dynamic_value(&dynamic, DT_RELASZ), Some(24));
+        // DT_STRTAB
+        assert_eq!(dynamic_value(&dynamic, 5), None);
+    }
+
+    #[test_case]
+    fn dynamic_entries_is_empty_without_pt_dynamic() {
+        // The third program header starts at 0xb0. This turns its p_type
+        // and p_flags into zeros, and the type 0 is PT_NULL.
+        let file = tiny_elf_with(0xb0, 0);
+        let header = Elf64Header::parse(&file).unwrap();
+        assert_eq!(header.dynamic_entries(&file), Ok(Vec::new()));
+    }
+
+    #[test_case]
+    fn dynamic_entries_rejects_a_table_that_the_file_does_not_hold() {
+        // p_offset of the third program header
+        let file = tiny_elf_with(0xb8, 0x121);
+        let header = Elf64Header::parse(&file).unwrap();
+        assert_eq!(
+            header.dynamic_entries(&file),
+            Err("ELF: dynamic table is out of the file")
         );
     }
 }
