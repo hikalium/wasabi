@@ -3,6 +3,7 @@ extern crate alloc;
 use core::time::Duration;
 
 use crate::executor::sleep;
+use crate::gui::GLOBAL_VRAM;
 use crate::mutex::Mutex;
 use crate::result::Result;
 use alloc::collections::VecDeque;
@@ -82,9 +83,20 @@ impl InputManager {
 }
 
 pub async fn input_task() -> Result<()> {
+    // The cursor stays away until the mouse has said where it is.
+    let mut cursor_pos = None;
     loop {
-        if let Some(e) = GLOBAL_INPUT_MANAGER.pop_mouse_event() {
+        while let Some(e) = GLOBAL_INPUT_MANAGER.pop_mouse_event() {
             *GLOBAL_INPUT_MANAGER.current_mouse_state.lock() = e;
+            cursor_pos = Some((e.position.x, e.position.y));
+        }
+        // Draw the cursor when the mouse has moved, and also when
+        // drawing something else has taken the cursor away.
+        if let Some((x, y)) = cursor_pos {
+            let mut screen = GLOBAL_VRAM.lock();
+            if screen.cursor_at() != cursor_pos {
+                screen.show_cursor(x, y);
+            }
         }
         sleep(Duration::from_millis(10)).await;
     }
