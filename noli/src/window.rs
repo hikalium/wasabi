@@ -76,6 +76,42 @@ impl Window {
     pub fn flush_area(&self, area: Rect) {
         self.sheet.flush_area(area);
     }
+    /// Returns where the row `y` of the area under the title bar is
+    /// in the sheet.
+    fn sheet_y(y: i64) -> Result<i64> {
+        if y < 0 {
+            Err(Error::GraphicsOutOfRange)
+        } else {
+            Ok(y + TITLE_BAR_HEIGHT)
+        }
+    }
+    /// Fills the `width` x `height` area at (px, py). As in the other
+    /// methods that draw, (0, 0) is the top left corner of the area
+    /// under the title bar.
+    pub fn fill_rect(
+        &mut self,
+        color: u32,
+        px: i64,
+        py: i64,
+        width: i64,
+        height: i64,
+    ) -> Result<()> {
+        let py = Self::sheet_y(py)?;
+        bitmap_draw_rect(self.sheet.bitmap(), color, px, py, width, height)
+    }
+    /// Draws a line from (x0, y0) to (x1, y1), both ends included.
+    pub fn draw_line(
+        &mut self,
+        color: u32,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+    ) -> Result<()> {
+        let y0 = Self::sheet_y(y0)?;
+        let y1 = Self::sheet_y(y1)?;
+        bitmap_draw_line(self.sheet.bitmap(), color, x0, y0, x1, y1)
+    }
 }
 
 #[cfg(test)]
@@ -191,5 +227,42 @@ mod tests {
             );
         }
         assert!(Window::new("test".to_string(), GREEN, 0, 0, 37, 24).is_ok());
+    }
+    #[test]
+    fn fill_rect_draws_under_the_title_bar() {
+        let mut window = new_window();
+        let mut expected = new_content(GREEN);
+        assert_eq!(window.fill_rect(7, 0, 0, 100, 36), Ok(()));
+        assert_eq!(window.fill_rect(8, 98, 1, 2, 3), Ok(()));
+        assert_eq!(window.fill_rect(9, 4, 5, 0, 0), Ok(()));
+        bitmap_draw_rect(&mut expected, 7, 0, 0, 100, 36).unwrap();
+        bitmap_draw_rect(&mut expected, 8, 98, 1, 2, 3).unwrap();
+        assert_area_eq(&mut window, 0, TITLE_BAR_HEIGHT, &expected);
+    }
+    #[test]
+    fn draw_line_draws_under_the_title_bar() {
+        let mut window = new_window();
+        let mut expected = new_content(GREEN);
+        assert_eq!(window.draw_line(7, 0, 0, 99, 0), Ok(()));
+        assert_eq!(window.draw_line(8, 99, 35, 3, 2), Ok(()));
+        bitmap_draw_line(&mut expected, 7, 0, 0, 99, 0).unwrap();
+        bitmap_draw_line(&mut expected, 8, 99, 35, 3, 2).unwrap();
+        assert_area_eq(&mut window, 0, TITLE_BAR_HEIGHT, &expected);
+    }
+    #[test]
+    fn drawing_out_of_the_area_under_the_title_bar_is_an_error() {
+        let mut window = new_window();
+        let out_of_range = Err(Error::GraphicsOutOfRange);
+        assert_eq!(window.fill_rect(7, 0, -1, 10, 10), out_of_range);
+        assert_eq!(window.fill_rect(7, -1, 0, 10, 10), out_of_range);
+        assert_eq!(window.fill_rect(7, 91, 0, 10, 10), out_of_range);
+        assert_eq!(window.fill_rect(7, 0, 27, 10, 10), out_of_range);
+        assert_eq!(window.draw_line(7, 0, -1, 10, 10), out_of_range);
+        assert_eq!(window.draw_line(7, 0, 10, 10, -1), out_of_range);
+        assert_eq!(window.draw_line(7, -1, 0, 10, 10), out_of_range);
+        assert_eq!(window.draw_line(7, 0, 0, 100, 10), out_of_range);
+        assert_eq!(window.draw_line(7, 0, 0, 10, 36), out_of_range);
+        // The title bar and the area under it are as they were.
+        assert_eq!(window.sheet, new_window().sheet);
     }
 }
