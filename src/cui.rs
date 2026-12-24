@@ -585,6 +585,7 @@ fn run_app(file: &[u8]) -> Result<()> {
         AppExit::Exception(n) => {
             println!("app: stopped by the exception {n}")
         }
+        AppExit::Exited(code) => println!("app: exited with {code}"),
     }
     Ok(())
 }
