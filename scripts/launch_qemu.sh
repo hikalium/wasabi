@@ -6,6 +6,13 @@ PATH_TO_EFI="$1"
 rm -rf mnt
 mkdir -p mnt/EFI/BOOT/
 cp ${PATH_TO_EFI} mnt/EFI/BOOT/BOOTX64.EFI
+# QEMU shows mnt/ to the OS as the EFI system partition, so the apps
+# put there are files that the OS can read. Build them with the
+# toolchain that app/ names, not with what cargo hands down to this
+# runner.
+(cd app && env -u RUSTUP_TOOLCHAIN -u CARGO cargo build --quiet --release)
+find app/target/x86_64-unknown-none/release \
+  -maxdepth 1 -type f -executable -exec cp {} mnt/ \;
 set +e
 mkdir -p log
 
