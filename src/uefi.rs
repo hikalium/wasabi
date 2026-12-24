@@ -5,6 +5,7 @@ use core::fmt;
 use core::mem::offset_of;
 use core::mem::size_of;
 use core::ptr::null_mut;
+use core::slice;
 
 type EfiVoid = u8;
 pub type EfiHandle = u64;
@@ -169,7 +170,12 @@ pub struct EfiBootServicesTable {
         descriptor_size: *mut usize,
         descriptor_version: *mut u32,
     ) -> EfiStatus,
-    _reserved2: [u64; 11],
+    allocate_pool: extern "win64" fn(
+        pool_type: EfiMemoryType,
+        size: usize,
+        buffer: *mut *mut u8,
+    ) -> EfiStatus,
+    _reserved2: [u64; 10],
     handle_protocol: extern "win64" fn(
         handle: EfiHandle,
         protocol: *const EfiGuid,
@@ -199,8 +205,31 @@ impl EfiBootServicesTable {
             &mut map.descriptor_version,
         )
     }
+    /// Allocates memory that the OS can keep after it has left the boot
+    /// services: the memory map reports it as LOADER_DATA, and the
+    /// allocator of the OS takes only CONVENTIONAL_MEMORY.
+    pub fn allocate_loader_data(
+        &self,
+        size: usize,
+    ) -> Result<&'static mut [u8]> {
+        if size == 0 {
+            return Ok(&mut []);
+        }
+        let mut buf = null_mut::<u8>();
+        let status =
+            (self.allocate_pool)(EfiMemoryType::LOADER_DATA, size, &mut buf);
+        if status != EfiStatus::SUCCESS {
+            return Err("Failed to allocate memory from the firmware");
+        }
+        Ok(unsafe {
+            buf.write_bytes(0, size);
+            slice::from_raw_parts_mut(buf, size)
+        })
+    }
 }
 const _: () = assert!(offset_of!(EfiBootServicesTable, get_memory_map) == 56);
+const _: () = assert!(offset_of!(EfiBootServicesTable, allocate_pool) == 64);
+const _: () = assert!(offset_of!(EfiBootServicesTable, handle_protocol) == 152);
 const _: () =
     assert!(offset_of!(EfiBootServicesTable, exit_boot_services) == 232);
 const _: () = assert!(offset_of!(EfiBootServicesTable, locate_protocol) == 320);
@@ -375,12 +404,15 @@ pub fn exit_from_efi_boot_services(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::ptr::addr_of_mut;
     use core::ptr::null;
     use core::sync::atomic::AtomicUsize;
     use core::sync::atomic::Ordering;
 
     const EFI_INVALID_PARAMETER: EfiStatus = EfiStatus(0x8000_0000_0000_0002);
     const EFI_BUFFER_TOO_SMALL: EfiStatus = EfiStatus(0x8000_0000_0000_0005);
+    const EFI_OUT_OF_RESOURCES: EfiStatus = EfiStatus(0x8000_0000_0000_0009);
+    const FAKE_POOL_SIZE: usize = 16;
     static NEWEST_MAP_KEY: AtomicUsize = AtomicUsize::new(0);
 
     // Stands in for the firmware: every call hands out a new map key,
@@ -399,6 +431,22 @@ mod tests {
             *memory_map_size = size_of::<EfiMemoryDescriptor>();
             *descriptor_size = size_of::<EfiMemoryDescriptor>();
             *map_key = NEWEST_MAP_KEY.fetch_add(1, Ordering::SeqCst) + 1;
+        }
+        EfiStatus::SUCCESS
+    }
+    // Stands in for the firmware: has one small pool of LOADER_DATA,
+    // which holds what the last user left in it.
+    extern "win64" fn fake_allocate_pool(
+        pool_type: EfiMemoryType,
+        size: usize,
+        buffer: *mut *mut u8,
+    ) -> EfiStatus {
+        static mut POOL: [u8; FAKE_POOL_SIZE] = [0xAA; FAKE_POOL_SIZE];
+        if pool_type != EfiMemoryType::LOADER_DATA || size > FAKE_POOL_SIZE {
+            return EFI_OUT_OF_RESOURCES;
+        }
+        unsafe {
+            *buffer = addr_of_mut!(POOL) as *mut u8;
         }
         EfiStatus::SUCCESS
     }
@@ -431,7 +479,8 @@ mod tests {
     static FAKE_BOOT_SERVICES: EfiBootServicesTable = EfiBootServicesTable {
         _reserved0: [0; 7],
         get_memory_map: fake_get_memory_map,
-        _reserved2: [0; 11],
+        allocate_pool: fake_allocate_pool,
+        _reserved2: [0; 10],
         handle_protocol: fake_handle_protocol,
         _reserved1: [0; 9],
         exit_boot_services: fake_exit_boot_services,
@@ -459,5 +508,17 @@ mod tests {
         exit_from_efi_boot_services(0, &fake_system_table(), &mut memory_map);
         assert_eq!(memory_map.map_key, 2);
         assert_eq!(memory_map.memory_map_size, memory_map.descriptor_size);
+    }
+    #[test_case]
+    fn allocate_loader_data_gives_zeroed_memory_of_the_size() {
+        let buf = FAKE_BOOT_SERVICES.allocate_loader_data(FAKE_POOL_SIZE);
+        assert_eq!(buf, Ok([0u8; FAKE_POOL_SIZE].as_mut_slice()));
+        let buf = FAKE_BOOT_SERVICES.allocate_loader_data(0);
+        assert_eq!(buf, Ok([].as_mut_slice()));
+    }
+    #[test_case]
+    fn allocate_loader_data_fails_when_the_firmware_has_no_memory() {
+        let buf = FAKE_BOOT_SERVICES.allocate_loader_data(FAKE_POOL_SIZE + 1);
+        assert!(buf.is_err());
     }
 }
