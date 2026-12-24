@@ -5,14 +5,15 @@ use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
 use crate::result::Result;
 use crate::x86::round_up_to_multiple_of_page_size;
+use crate::x86::run_in_user_mode;
 use crate::x86::set_page_attr;
+use crate::x86::AppExit;
 use crate::x86::PageAttr;
 use crate::x86::PAGE_SIZE;
 use alloc::alloc::alloc_zeroed;
 use alloc::alloc::dealloc;
 use core::alloc::Layout;
 use core::mem::size_of;
-use core::mem::transmute;
 use core::slice;
 
 /// Memory for an app: whole pages that are filled with zeros first,
@@ -57,6 +58,7 @@ impl Drop for AppPages {
     }
 }
 
+const STACK_SIZE: usize = 1024 * 1024;
 // An app larger than this in memory is taken as a broken file.
 const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -133,18 +135,13 @@ impl LoadedApp {
     pub fn image_range(&self) -> (u64, u64) {
         (self.image.start(), self.image.end())
     }
-    /// Calls the entry point as a function, and returns what it
-    /// returns.
-    ///
-    /// # Safety
-    /// The code of the app runs as a part of the OS, so it can do
-    /// anything.
-    pub unsafe fn call(&self) -> i64 {
-        // An app is built for x86_64-unknown-none, where a function
-        // follows the System V ABI.
-        let entry: extern "sysv64" fn() -> i64 =
-            unsafe { transmute(self.entry) };
-        entry()
+    /// Runs the app in ring 3 from its entry point, and returns why
+    /// it stopped.
+    pub fn run(&self) -> Result<AppExit> {
+        let stack = AppPages::alloc(STACK_SIZE)?;
+        // SAFETY: The entry point and the stack are in the pages
+        // that are given to ring 3, and nothing else is.
+        unsafe { run_in_user_mode(self.entry, stack.end()) }
     }
 }
 
@@ -242,24 +239,40 @@ mod tests {
         drop(pages);
         assert!(!is_user_range(start, 1));
     }
-    #[test_case]
-    fn loaded_app_runs_and_returns() {
-        // mov rax, -42; ret
-        let code = [0x48, 0xc7, 0xc0, 0xd6, 0xff, 0xff, 0xff, 0xc3];
-        let (file, _) = build_elf(&code, &[]);
+    fn run(code: &[u8]) -> AppExit {
+        let (file, _) = build_elf(code, &[]);
         let app = LoadedApp::load(&file).expect("load failed");
         let (start, end) = app.image_range();
         assert_eq!(start % PAGE_SIZE as u64, 0);
         assert!((start..end).contains(&app.entry()));
-        assert_eq!(unsafe { app.call() }, -42);
+        app.run().expect("run failed")
+    }
+    #[test_case]
+    fn app_is_stopped_when_it_does_what_only_the_os_may_do() {
+        // hlt: only ring 0 may stop the CPU.
+        assert_eq!(run(&[0xf4]), AppExit::Exception(13));
+
+        // mov rax, &OS_DATA; mov byte ptr [rax], 0
+        static mut OS_DATA: u8 = 42;
+        let os_data = unsafe { core::ptr::addr_of!(OS_DATA) };
+        let mut code = [0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xc6, 0x00, 0x00];
+        code[2..10].copy_from_slice(&(os_data as u64).to_le_bytes());
+        assert_eq!(run(&code), AppExit::Exception(14));
+        assert_eq!(unsafe { os_data.read_volatile() }, 42);
+
+        // ud2: not an instruction. An app has no way to return yet,
+        // so every app ends with an exception. The OS is still fine
+        // after the two above.
+        assert_eq!(run(&[0x0f, 0x0b]), AppExit::Exception(6));
     }
     // scripts/launch_qemu.sh puts the apps under app/ in the root
     // directory of the boot volume.
     #[test_case]
-    fn retcode_app_returns_its_number() {
-        let file = find_root_file("retcode").expect("retcode is there");
+    fn hacked_app_is_stopped_at_its_first_write() {
+        let file = find_root_file("hacked").expect("hacked is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
-        assert_eq!(unsafe { app.call() }, -42);
+        // A page fault: the frame buffer is not a page for ring 3.
+        assert_eq!(app.run(), Ok(AppExit::Exception(14)));
     }
     #[test_case]
     fn addresses_in_the_file_are_relocated() {
