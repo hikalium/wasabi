@@ -1,4 +1,5 @@
 use crate::app::args_region;
+use crate::app::block_on_with_tasks;
 use crate::app::exit_current_app;
 use crate::app::yield_to_os;
 use crate::error;
@@ -8,6 +9,7 @@ use crate::input::KeyInput;
 use crate::input::MouseEvent;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::keyboard::KeyEvent;
+use crate::net::lookup_host;
 use crate::print;
 use crate::result::Result;
 use crate::x86::is_user_range;
@@ -26,6 +28,7 @@ pub const SYSCALL_NOOP: u64 = 3;
 pub const SYSCALL_READ_KEY: u64 = 4;
 pub const SYSCALL_GET_MOUSE_EVENT: u64 = 5;
 pub const SYSCALL_GET_ARGS_REGION: u64 = 6;
+pub const SYSCALL_NSLOOKUP: u64 = 7;
 
 // What a system call returns when it fails. No system call returns
 // this on success.
@@ -45,6 +48,14 @@ fn user_slice<'a>(ptr: u64, len: u64) -> Result<&'a [u8]> {
         return Err("Not in the memory of the app");
     }
     Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len as usize) })
+}
+
+/// The same as user_slice(), for memory that the OS writes to.
+fn user_slice_mut<'a>(ptr: u64, len: u64) -> Result<&'a mut [u8]> {
+    if !is_user_range(ptr, len) {
+        return Err("Not in the memory of the app");
+    }
+    Ok(unsafe { slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
 }
 
 fn sys_exit(args: &[u64; 5]) -> ! {
@@ -117,6 +128,30 @@ fn sys_get_args_region(_args: &[u64; 5]) -> Result<u64> {
     Ok(args_region())
 }
 
+/// Looks up the host of args[1] bytes at args[0], which is a name
+/// such as "example.com" or an address such as "10.0.2.15". Writes
+/// its IPv4 addresses, 4 bytes each, to the array at args[2] that
+/// has room for args[3] addresses, and returns how many it has
+/// written. Fails when no address is found. The answer of the DNS
+/// server comes in through the tasks of the OS, so they run while
+/// this waits.
+fn sys_nslookup(args: &[u64; 5]) -> Result<u64> {
+    const ADDR_SIZE: usize = 4;
+    let host = user_slice(args[0], args[1])?;
+    let host = str::from_utf8(host).or(Err("Not a string in UTF-8"))?;
+    let result_len = args[3]
+        .checked_mul(ADDR_SIZE as u64)
+        .ok_or("Too many addresses")?;
+    let result = user_slice_mut(args[2], result_len)?;
+    let addrs = block_on_with_tasks(lookup_host(host))?;
+    let mut count = 0;
+    for (dst, addr) in result.chunks_exact_mut(ADDR_SIZE).zip(addrs) {
+        dst.copy_from_slice(&addr.bytes());
+        count += 1;
+    }
+    Ok(count)
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
@@ -126,6 +161,7 @@ pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
         SYSCALL_READ_KEY => sys_read_key(args),
         SYSCALL_GET_MOUSE_EVENT => sys_get_mouse_event(args),
         SYSCALL_GET_ARGS_REGION => sys_get_args_region(args),
+        SYSCALL_NSLOOKUP => sys_nslookup(args),
         _ => Err("No such system call"),
     };
     result.unwrap_or_else(|e| {
@@ -198,5 +234,40 @@ mod tests {
         // A call that fails does not take the event away.
         assert_eq!(sys_get_mouse_event(&args), Ok(0));
         assert_eq!(read(), kept);
+    }
+
+    #[test_case]
+    fn nslookup_writes_the_addresses_to_the_memory_of_the_app() {
+        // The host is at the start of the pages, and the array for
+        // the result is 16 bytes after it.
+        const RESULT: usize = 16;
+        let mut pages = AppPages::alloc(1).expect("alloc failed");
+        let host = b"10.0.2.100";
+        pages.as_mut_slice()[..host.len()].copy_from_slice(host);
+        let (start, len) = (pages.start(), host.len() as u64);
+        let result = start + RESULT as u64;
+        assert_eq!(sys_nslookup(&[start, len, result, 2, 0]), Ok(1));
+        assert_eq!(
+            pages.as_slice()[RESULT..RESULT + 8],
+            [10, 0, 2, 100, 0, 0, 0, 0]
+        );
+        // With no room for an address, nothing is written.
+        pages.as_mut_slice()[RESULT..RESULT + 4].fill(0);
+        assert_eq!(sys_nslookup(&[start, len, result, 0, 0]), Ok(0));
+        assert_eq!(pages.as_slice()[RESULT..RESULT + 4], [0; 4]);
+        // "10.0.2" is not an address but a name, and there is no NIC
+        // in the unit tests to ask a DNS server through.
+        assert!(sys_nslookup(&[start, len - 4, result, 2, 0]).is_err());
+        // A host in the memory of the OS
+        static OS_DATA: [u8; 8] = *b"10.0.2.1";
+        let os_data = OS_DATA.as_ptr() as u64;
+        assert!(sys_nslookup(&[os_data, 8, result, 2, 0]).is_err());
+        // An array that leaves the pages of the app halfway, one in
+        // the memory of the OS, and one that is too large to be true
+        let end = pages.end();
+        assert!(sys_nslookup(&[start, len, end - 4, 2, 0]).is_err());
+        assert!(sys_nslookup(&[start, len, os_data, 2, 0]).is_err());
+        assert!(sys_nslookup(&[start, len, result, u64::MAX, 0]).is_err());
+        assert_eq!(sys_nslookup(&[start, len, end - 4, 1, 0]), Ok(1));
     }
 }
