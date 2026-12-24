@@ -4,7 +4,7 @@
 resolver = "2"
 members = [
     "args", "bitmap", "dig", "draw", "hacked", "hello0", "httpget",
-    "paint", "readkey", "retcode", "squares",
+    "paint", "readkey", "retcode", "squares", "window",
 ]
 
 [profile.release]
