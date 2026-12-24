@@ -4,6 +4,7 @@ use crate::elf::Elf64Header;
 use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
 use crate::result::Result;
+use crate::syscall::close_tcp_connection;
 use crate::x86::round_up_to_multiple_of_page_size;
 use crate::x86::run_in_user_mode;
 use crate::x86::set_page_attr;
@@ -188,6 +189,11 @@ impl LoadedApp {
         // When another app was running, this one did not start, and
         // that one still needs its arguments.
         ARGS_REGION.store(last, Ordering::Relaxed);
+        // The app may have ended with its TCP connection open. When
+        // it did not start, the connection is not its own.
+        if exit.is_ok() {
+            close_tcp_connection();
+        }
         exit
     }
 }

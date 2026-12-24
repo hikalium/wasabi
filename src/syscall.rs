@@ -7,9 +7,14 @@ use crate::gui::GLOBAL_VRAM;
 use crate::input::KeyInput;
 use crate::input::MouseEvent;
 use crate::input::GLOBAL_INPUT_MANAGER;
+use crate::ip::IpV4Addr;
 use crate::keyboard::KeyEvent;
 use crate::mutex::Mutex;
 use crate::net::lookup_host;
+use crate::net::tcp_abort;
+use crate::net::tcp_connect;
+use crate::net::tcp_read;
+use crate::net::tcp_write;
 use crate::print;
 use crate::result::Result;
 use crate::x86::is_user_range;
@@ -18,6 +23,9 @@ use crate::x86::AppExit;
 use core::mem::size_of;
 use core::slice;
 use core::str;
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering;
 
 // An app puts one of these numbers into RDX and runs SYSCALL. The
 // arguments are in RSI, RDI, R8, R9 and R10, and the result comes
@@ -30,6 +38,9 @@ pub const SYSCALL_READ_KEY: u64 = 4;
 pub const SYSCALL_GET_MOUSE_EVENT: u64 = 5;
 pub const SYSCALL_GET_ARGS_REGION: u64 = 6;
 pub const SYSCALL_NSLOOKUP: u64 = 7;
+pub const SYSCALL_TCP_CONNECT: u64 = 8;
+pub const SYSCALL_TCP_WRITE: u64 = 9;
+pub const SYSCALL_TCP_READ: u64 = 10;
 
 // What a system call returns when it fails. No system call returns
 // this on success.
@@ -150,6 +161,66 @@ fn sys_nslookup(args: &[u64; 5]) -> Result<u64> {
     Ok(count)
 }
 
+// The handle that tells an app which TCP connection is its own. The
+// OS has one client socket, which carries one connection at a time,
+// so only the connection that was opened last has a handle. Adding 1
+// here is how the handle that an app holds stops being that one.
+static TCP_HANDLE: AtomicU64 = AtomicU64::new(0);
+// Whether the connection of the client socket is one that an app has
+// opened. The OS uses the same socket for itself, as the curl command
+// does, and an app must not touch a connection that is not its own.
+static TCP_OPENED_BY_APP: AtomicBool = AtomicBool::new(false);
+
+fn check_tcp_handle(handle: u64) -> Result<()> {
+    let opened = TCP_OPENED_BY_APP.load(Ordering::SeqCst);
+    if !opened || handle != TCP_HANDLE.load(Ordering::SeqCst) {
+        return Err("No such TCP connection");
+    }
+    Ok(())
+}
+
+/// Gives up the TCP connection that an app has opened, if any. An app
+/// has no system call to close a connection, so the OS does this
+/// when the app opens the next one, and when the app ends.
+pub fn close_tcp_connection() {
+    TCP_HANDLE.fetch_add(1, Ordering::SeqCst);
+    if TCP_OPENED_BY_APP.swap(false, Ordering::SeqCst) {
+        tcp_abort();
+    }
+}
+
+/// Opens a TCP connection to the port args[1] of the IPv4 address
+/// args[0]. The address is a number of 32 bits with the first of its
+/// four parts on top: 0x0A00020F for 10.0.2.15. Returns the handle
+/// to pass to tcp_write and tcp_read.
+fn sys_tcp_connect(args: &[u64; 5]) -> Result<u64> {
+    let addr = u32::try_from(args[0]).or(Err("Not an IPv4 address"))?;
+    let addr = IpV4Addr::new(addr.to_be_bytes());
+    let port = u16::try_from(args[1]).or(Err("Not a port number"))?;
+    close_tcp_connection();
+    block_on_with_tasks(tcp_connect(addr, port))?;
+    TCP_OPENED_BY_APP.store(true, Ordering::SeqCst);
+    Ok(TCP_HANDLE.load(Ordering::SeqCst))
+}
+
+/// Sends the args[2] bytes at args[1] over the connection of the
+/// handle args[0], and returns how many bytes were sent.
+fn sys_tcp_write(args: &[u64; 5]) -> Result<u64> {
+    check_tcp_handle(args[0])?;
+    let data = user_slice(args[1], args[2])?;
+    Ok(block_on_with_tasks(tcp_write(data))? as u64)
+}
+
+/// Moves the bytes that have arrived on the connection of the handle
+/// args[0] to the buffer of args[2] bytes at args[1], and returns how
+/// many they are. Waits until there is a byte, and returns 0 after
+/// the peer has closed the connection and every byte has been read.
+fn sys_tcp_read(args: &[u64; 5]) -> Result<u64> {
+    check_tcp_handle(args[0])?;
+    let buf = user_slice_mut(args[1], args[2])?;
+    Ok(block_on_with_tasks(tcp_read(buf))? as u64)
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
@@ -160,6 +231,9 @@ pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
         SYSCALL_GET_MOUSE_EVENT => sys_get_mouse_event(args),
         SYSCALL_GET_ARGS_REGION => sys_get_args_region(args),
         SYSCALL_NSLOOKUP => sys_nslookup(args),
+        SYSCALL_TCP_CONNECT => sys_tcp_connect(args),
+        SYSCALL_TCP_WRITE => sys_tcp_write(args),
+        SYSCALL_TCP_READ => sys_tcp_read(args),
         _ => Err("No such system call"),
     };
     result.unwrap_or_else(|e| {
@@ -172,8 +246,13 @@ pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
 mod tests {
     use super::*;
     use crate::app::AppPages;
+    use crate::eth::EthernetAddr;
     use crate::input::MouseButtonState;
     use crate::input::PointerPosition;
+    use crate::tcp::TcpSocket;
+    use crate::tcp::TcpSocketState;
+    use crate::tcp::TCP_CLIENT_SOCKET;
+    use core::time::Duration;
 
     #[test_case]
     fn noop_returns_zero_and_unknown_numbers_fail() {
@@ -252,5 +331,104 @@ mod tests {
         assert!(sys_nslookup(&[start, len, os_data, 2, 0]).is_err());
         assert!(sys_nslookup(&[start, len, result, u64::MAX, 0]).is_err());
         assert_eq!(sys_nslookup(&[start, len, end - 4, 1, 0]), Ok(1));
+    }
+    #[test_case]
+    fn tcp_connect_fails_without_a_network() {
+        // 10.0.2.100 as 32 bits
+        const ADDR: u64 = 0x0a00_0264;
+        let handle = TCP_HANDLE.load(Ordering::SeqCst);
+        // There is no NIC in the unit tests to connect through.
+        assert!(sys_tcp_connect(&[ADDR, 80, 0, 0, 0]).is_err());
+        // The handle of the connection before is gone all the same.
+        assert!(check_tcp_handle(handle).is_err());
+        assert!(sys_tcp_connect(&[ADDR, 0x1_0000, 0, 0, 0]).is_err());
+        assert!(sys_tcp_connect(&[1 << 32, 80, 0, 0, 0]).is_err());
+    }
+
+    /// Connects the client socket of the OS to `server`, a socket of
+    /// the test that plays the peer, by passing the frames of the
+    /// handshake between them. Returns the handle for the connection.
+    fn connect_client_socket_to(server: &TcpSocket, port: u16) -> u64 {
+        const NOW: Duration = Duration::ZERO;
+        let client = &TCP_CLIENT_SOCKET;
+        let mac = EthernetAddr::zero();
+        let ip = IpV4Addr::new([127, 0, 0, 1]);
+        close_tcp_connection();
+        let syn = client.connect(mac, ip, mac, ip, port, NOW).unwrap();
+        let syn_ack = server.handle_rx(&syn, mac, ip, NOW).unwrap();
+        let ack = client.handle_rx(&syn_ack, mac, ip, NOW).unwrap();
+        assert!(server.handle_rx(&ack, mac, ip, NOW).is_none());
+        assert_eq!(client.state(), TcpSocketState::Established);
+        TCP_OPENED_BY_APP.store(true, Ordering::SeqCst);
+        TCP_HANDLE.load(Ordering::SeqCst)
+    }
+
+    #[test_case]
+    fn tcp_read_moves_what_has_arrived_to_the_memory_of_the_app() {
+        const PORT: u16 = 80;
+        const NOW: Duration = Duration::ZERO;
+        let server = TcpSocket::new_server(PORT);
+        let handle = connect_client_socket_to(&server, PORT);
+        let mac = EthernetAddr::zero();
+        let ip = IpV4Addr::new([127, 0, 0, 1]);
+        server.push_tx_bytes(b"hello");
+        let data = server.poll_tx(mac, ip, NOW).unwrap();
+        TCP_CLIENT_SOCKET.handle_rx(&data, mac, ip, NOW);
+        // The buffer is smaller than what has arrived, so it takes
+        // two calls to read everything.
+        let pages = AppPages::alloc(1).expect("alloc failed");
+        let buf = pages.start();
+        assert_eq!(sys_tcp_read(&[handle, buf, 3, 0, 0]), Ok(3));
+        assert_eq!(pages.as_slice()[..4], *b"hel\0");
+        // A handle of another connection, and buffers that are not
+        // in the memory of the app, take nothing.
+        assert!(sys_tcp_read(&[handle + 1, buf, 3, 0, 0]).is_err());
+        assert!(sys_tcp_read(&[handle, 0, 3, 0, 0]).is_err());
+        assert!(sys_tcp_read(&[handle, pages.end() - 2, 3, 0, 0]).is_err());
+        assert_eq!(sys_tcp_read(&[handle, buf, 3, 0, 0]), Ok(2));
+        assert_eq!(pages.as_slice()[..2], *b"lo");
+        // After the connection is given up, its handle is of no use.
+        close_tcp_connection();
+        assert_eq!(TCP_CLIENT_SOCKET.state(), TcpSocketState::Closed);
+        assert!(sys_tcp_read(&[handle, buf, 3, 0, 0]).is_err());
+    }
+
+    #[test_case]
+    fn tcp_write_checks_the_handle_and_the_buffer() {
+        const PORT: u16 = 80;
+        let server = TcpSocket::new_server(PORT);
+        let handle = connect_client_socket_to(&server, PORT);
+        let pages = AppPages::alloc(1).expect("alloc failed");
+        let buf = pages.start();
+        assert!(sys_tcp_write(&[handle + 1, buf, 4, 0, 0]).is_err());
+        static OS_DATA: [u8; 4] = *b"OS!\n";
+        let os_data = OS_DATA.as_ptr() as u64;
+        assert!(sys_tcp_write(&[handle, os_data, 4, 0, 0]).is_err());
+        assert!(sys_tcp_write(&[handle, pages.end() - 2, 4, 0, 0]).is_err());
+        // Nothing of the above has been put into the socket.
+        assert_eq!(TCP_CLIENT_SOCKET.tx_pending(), 0);
+        // Without a connection, there is nowhere to send to.
+        close_tcp_connection();
+        let handle = TCP_HANDLE.load(Ordering::SeqCst);
+        assert!(sys_tcp_write(&[handle, buf, 4, 0, 0]).is_err());
+    }
+
+    #[test_case]
+    fn an_app_cannot_use_or_close_a_connection_of_the_os() {
+        const PORT: u16 = 80;
+        let server = TcpSocket::new_server(PORT);
+        let handle = connect_client_socket_to(&server, PORT);
+        // From here on, the connection is one that the OS has opened
+        // for itself.
+        TCP_OPENED_BY_APP.store(false, Ordering::SeqCst);
+        let pages = AppPages::alloc(1).expect("alloc failed");
+        let buf = pages.start();
+        assert!(sys_tcp_write(&[handle, buf, 4, 0, 0]).is_err());
+        assert!(sys_tcp_read(&[handle, buf, 4, 0, 0]).is_err());
+        assert_eq!(TCP_CLIENT_SOCKET.tx_pending(), 0);
+        // An app that ends does not take the connection away.
+        close_tcp_connection();
+        assert_eq!(TCP_CLIENT_SOCKET.state(), TcpSocketState::Established);
+        TCP_CLIENT_SOCKET.abort();
     }
 }
