@@ -356,7 +356,13 @@ pub fn locate_loaded_image_protocol(
 #[repr(C)]
 struct EfiFileProtocol {
     _revision: u64,
-    _open: u64,
+    open: extern "win64" fn(
+        this: *mut EfiFileProtocol,
+        new_handle: *mut *mut EfiFileProtocol,
+        file_name: *const u16,
+        open_mode: u64,
+        attributes: u64,
+    ) -> EfiStatus,
     close: extern "win64" fn(this: *mut EfiFileProtocol) -> EfiStatus,
     _delete: u64,
     read: extern "win64" fn(
@@ -365,6 +371,7 @@ struct EfiFileProtocol {
         buffer: *mut u8,
     ) -> EfiStatus,
 }
+const _: () = assert!(offset_of!(EfiFileProtocol, open) == 8);
 const _: () = assert!(offset_of!(EfiFileProtocol, close) == 16);
 const _: () = assert!(offset_of!(EfiFileProtocol, read) == 32);
 
@@ -376,7 +383,7 @@ const EFI_FILE_NAME_SIZE: usize = 256;
 #[repr(C)]
 struct EfiFileInfo {
     _size: u64,
-    _file_size: u64,
+    file_size: u64,
     _physical_size: u64,
     // CreateTime, LastAccessTime and ModificationTime, 16 bytes each.
     _times: [u64; 6],
@@ -403,6 +410,24 @@ pub struct EfiFileHandle {
     protocol: *mut EfiFileProtocol,
 }
 impl EfiFileHandle {
+    /// Opens the file of an entry of this directory, to read it.
+    fn open(&self, info: &EfiFileInfo) -> Result<EfiFileHandle> {
+        const EFI_FILE_MODE_READ: u64 = 1;
+        let mut file = null_mut::<EfiFileProtocol>();
+        let status = unsafe {
+            ((*self.protocol).open)(
+                self.protocol,
+                &mut file,
+                info.file_name.as_ptr(),
+                EFI_FILE_MODE_READ,
+                0,
+            )
+        };
+        if status != EfiStatus::SUCCESS {
+            return Err("Failed to open a file");
+        }
+        Ok(EfiFileHandle { protocol: file })
+    }
     /// Reads into buf from where the last read ended, and returns the
     /// number of bytes that were read.
     fn read(&self, buf: &mut [u8]) -> Result<usize> {
@@ -475,10 +500,14 @@ pub fn open_root_dir(
 #[derive(Clone, Copy)]
 pub struct RootFile {
     name: &'static str,
+    data: &'static [u8],
 }
 impl RootFile {
     pub fn name(&self) -> &'static str {
         self.name
+    }
+    pub fn data(&self) -> &'static [u8] {
+        self.data
     }
 }
 // AllocatePool() aligns the memory to 8 bytes.
@@ -496,8 +525,9 @@ fn utf16_to_utf8<'a>(utf16: &[u16], buf: &'a mut [u8]) -> Result<&'a str> {
     str::from_utf8(&buf[..len]).or(Err("Failed to convert to UTF-8"))
 }
 
-/// Reads the root directory of the volume that the OS was loaded from.
-/// What it returns is in memory that stays after the boot services.
+/// Reads the files in the root directory of the volume that the OS was
+/// loaded from. What it returns is in memory that stays after the boot
+/// services.
 pub fn read_root_files(
     image_handle: EfiHandle,
     efi_system_table: &EfiSystemTable,
@@ -519,8 +549,13 @@ pub fn read_root_files(
         let name = info.file_name();
         let buf = boot_services.allocate_loader_data(name.len() * 3)?;
         let name = utf16_to_utf8(name, buf)?;
+        let data =
+            boot_services.allocate_loader_data(info.file_size as usize)?;
+        if root_dir.open(&info)?.read(data)? != data.len() {
+            return Err("Failed to read a whole file");
+        }
         unsafe {
-            files.add(count).write(RootFile { name });
+            files.add(count).write(RootFile { name, data });
         }
         count += 1;
     }
@@ -615,6 +650,7 @@ mod tests {
     const EFI_UNSUPPORTED: EfiStatus = EfiStatus(0x8000_0000_0000_0003);
     const EFI_BUFFER_TOO_SMALL: EfiStatus = EfiStatus(0x8000_0000_0000_0005);
     const EFI_OUT_OF_RESOURCES: EfiStatus = EfiStatus(0x8000_0000_0000_0009);
+    const EFI_NOT_FOUND: EfiStatus = EfiStatus(0x8000_0000_0000_000E);
     const FAKE_POOL_SIZE: usize = 16;
     const FAKE_DISK_IMAGE_HANDLE: EfiHandle = 1;
     const FAKE_DISK_HANDLE: EfiHandle = 2;
@@ -676,7 +712,17 @@ mod tests {
         ROOT_DIR_CLOSE_COUNT.fetch_add(1, Ordering::SeqCst);
         EfiStatus::SUCCESS
     }
-    // Stands in for the firmware: the root directory has no entry.
+    // Stands in for the firmware: the root directory has no entry, so
+    // there is no file to open or to read.
+    extern "win64" fn fake_open_in_root_dir(
+        _this: *mut EfiFileProtocol,
+        _new_handle: *mut *mut EfiFileProtocol,
+        _file_name: *const u16,
+        _open_mode: u64,
+        _attributes: u64,
+    ) -> EfiStatus {
+        EFI_NOT_FOUND
+    }
     extern "win64" fn fake_read_root_dir(
         _this: *mut EfiFileProtocol,
         buffer_size: *mut usize,
@@ -689,7 +735,7 @@ mod tests {
     }
     static FAKE_ROOT_DIR: EfiFileProtocol = EfiFileProtocol {
         _revision: 0,
-        _open: 0,
+        open: fake_open_in_root_dir,
         close: fake_close_root_dir,
         _delete: 0,
         read: fake_read_root_dir,
@@ -838,5 +884,13 @@ mod tests {
         assert_eq!(utf16_to_utf8(&surrogate_pair, &mut buf), Ok("\u{1F363}"));
         let broken_pair = [0x61, 0xD83C, 0x62];
         assert_eq!(utf16_to_utf8(&broken_pair, &mut buf), Ok("a\u{FFFD}b"));
+    }
+    #[test_case]
+    fn open_fails_for_a_file_that_is_not_in_the_directory() {
+        let root_dir =
+            open_root_dir(FAKE_DISK_IMAGE_HANDLE, &fake_system_table())
+                .expect("the image came from a disk with a file system");
+        let no_such_file: EfiFileInfo = unsafe { zeroed() };
+        assert!(root_dir.open(&no_such_file).is_err());
     }
 }
