@@ -19,7 +19,11 @@ pub fn init_root_files(
     match read_root_files(image_handle, efi_system_table) {
         Ok(files) => {
             for file in files {
-                info!("root file: {}", file.name());
+                info!(
+                    "root file: {} ({} bytes)",
+                    file.name(),
+                    file.data().len()
+                );
             }
             *ROOT_FILES.lock() = files;
         }
@@ -48,6 +52,11 @@ mod tests {
     fn root_files_have_the_files_in_the_root_directory() {
         assert!(find_root_file("hello.txt").is_some());
         assert!(find_root_file("no_such_file.txt").is_none());
+    }
+    #[test_case]
+    fn root_files_have_the_contents_of_the_files() {
+        let hello = find_root_file("hello.txt").expect("hello.txt is there");
+        assert_eq!(hello.data(), include_bytes!("../default/hello.txt"));
     }
     #[test_case]
     fn root_files_have_no_directories() {
