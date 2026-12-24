@@ -1,0 +1,58 @@
+//! The system calls on WasabiOS.
+use crate::sys::api::MouseEvent;
+use crate::sys::api::SystemApi;
+use core::arch::asm;
+
+/// Runs the system call `func` of the OS and returns its result.
+///
+/// The number of the system call goes in RDX, the arguments in RSI,
+/// RDI, R8, R9 and R10, and the result comes back in RAX. The OS
+/// keeps every other register except RCX and R11, where the CPU puts
+/// the address to return to and RFLAGS.
+fn syscall(func: u64, args: [u64; 5]) -> u64 {
+    let result;
+    unsafe {
+        asm!(
+            "syscall",
+            in("rdx") func,
+            in("rsi") args[0],
+            in("rdi") args[1],
+            in("r8") args[2],
+            in("r9") args[3],
+            in("r10") args[4],
+            out("rax") result,
+            out("rcx") _,
+            out("r11") _,
+        )
+    }
+    result
+}
+
+pub struct Api;
+impl SystemApi for Api {
+    fn exit(code: u64) -> ! {
+        syscall(0, [code, 0, 0, 0, 0]);
+        unreachable!()
+    }
+    fn write_string(s: &str) -> u64 {
+        syscall(1, [s.as_ptr() as u64, s.len() as u64, 0, 0, 0])
+    }
+    fn draw_point(x: i64, y: i64, color: u32) -> u64 {
+        syscall(2, [x as u64, y as u64, color as u64, 0, 0])
+    }
+    fn read_key() -> Option<char> {
+        char::from_u32(syscall(4, [0; 5]) as u32).filter(|c| *c != '\0')
+    }
+    fn get_mouse_cursor_info() -> Option<MouseEvent> {
+        let mut event = MouseEvent::default();
+        let ptr = &mut event as *mut MouseEvent as u64;
+        (syscall(5, [ptr, 0, 0, 0, 0]) == 0).then_some(event)
+    }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    crate::println!("PANIC!!!");
+    crate::println!("{info}");
+    Api::exit(1)
+}
