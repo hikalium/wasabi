@@ -1,0 +1,7 @@
+//! The library for the apps of WasabiOS: what every app needs to talk
+//! to the OS.
+#![no_std]
+
+pub mod prelude;
+pub mod print;
+pub mod sys;
