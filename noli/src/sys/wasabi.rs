@@ -41,6 +41,9 @@ impl SystemApi for Api {
     fn draw_point(x: i64, y: i64, color: u32) -> u64 {
         syscall(2, [x as u64, y as u64, color as u64, 0, 0])
     }
+    fn noop() -> u64 {
+        syscall(3, [0; 5])
+    }
     fn read_key() -> Option<char> {
         char::from_u32(syscall(4, [0; 5]) as u32).filter(|c| *c != '\0')
     }
