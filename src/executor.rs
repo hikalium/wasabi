@@ -300,6 +300,50 @@ pub fn poll_global_tasks_once() {
         Executor::run_one(&GLOBAL_EXECUTOR);
     }
 }
+/// Runs `future` to its end and returns its output, like block_on(),
+/// but polls the tasks in the global queue whenever the future has to
+/// wait. This is for a system call that waits for something that
+/// only another task brings, such as a packet from the network.
+pub fn block_on_with_tasks<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    let waker = no_op_waker();
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        poll_global_tasks_once();
+    }
+}
 pub fn start_global_executor() -> ! {
     Executor::run(&GLOBAL_EXECUTOR);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::AtomicUsize;
+
+    #[test_case]
+    fn block_on_with_tasks_polls_the_global_tasks_while_it_waits() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        spawn_global(async {
+            for _ in 0..3 {
+                COUNT.fetch_add(1, Ordering::SeqCst);
+                yield_execution().await;
+            }
+            Ok(())
+        });
+        // Only the task above changes COUNT, so block_on() would wait
+        // here forever.
+        let count = block_on_with_tasks(async {
+            while COUNT.load(Ordering::SeqCst) < 3 {
+                yield_execution().await;
+            }
+            COUNT.load(Ordering::SeqCst)
+        });
+        assert_eq!(count, 3);
+        // Let the task finish, so that it does not stay in the queue.
+        poll_global_tasks_once();
+    }
 }
