@@ -1,10 +1,16 @@
 extern crate alloc;
 
+use crate::fs::find_root_file;
+use crate::info;
 use crate::keyboard::KeyEvent;
+use crate::mutex::Mutex;
+use crate::result::Result;
+use crate::warn;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::str;
 
 #[derive(Default, PartialEq, Eq, Debug)]
 pub enum InputEditResult {
@@ -21,11 +27,38 @@ pub type Candidates = &'static str;
 // lists must be non-empty.
 pub type Dictionary = &'static str;
 
-// The dictionary text that imedict (tools/imedict) generates: one
-// line per reading, the reading (in kana), a tab and its candidates,
-// sorted by reading. Lines starting with # are comments; they sort
-// before every reading.
-const DICT: &str = include_str!("ime_dict.txt");
+// The file of the boot volume that holds the dictionary text.
+// imedict (tools/imedict) generates it: one line per reading, the
+// reading (in kana), a tab and its candidates, sorted by reading.
+// Lines starting with # are comments; they sort before every reading.
+const DICT_FILE_NAME: &str = "ime_dict.txt";
+
+// The dictionary text that load_dict() has read. It is empty until
+// then, and stays empty when there is no dictionary to read.
+static DICT: Mutex<Dictionary> = Mutex::new("");
+
+// The lookup compares the text as strings, so the data of the file
+// has to be UTF-8.
+fn dict_from_bytes(data: &'static [u8]) -> Result<Dictionary> {
+    str::from_utf8(data).or(Err("The file is not UTF-8"))
+}
+
+/// Takes the dictionary from the files of the boot volume, so call
+/// this after fs::init_root_files(). The dictionary can be replaced
+/// without building the OS again. Without one the OS still boots, and
+/// the IME converts to kana only.
+pub fn load_dict() {
+    let dict = find_root_file(DICT_FILE_NAME)
+        .ok_or("The file is not in the boot volume")
+        .and_then(|file| dict_from_bytes(file.data()));
+    match dict {
+        Ok(dict) => {
+            info!("ime: {DICT_FILE_NAME} loaded ({} bytes)", dict.len());
+            *DICT.lock() = dict;
+        }
+        Err(e) => warn!("ime: {DICT_FILE_NAME} not loaded: {e}"),
+    }
+}
 
 // How long a dictionary word has to be, in kana, to be converted when
 // it comes after the first word of a phrase.
@@ -71,7 +104,7 @@ impl InputMethodEditor {
     // thousands of words, copying it into a map would make every
     // Console take a second to create.
     pub fn init_dict(&mut self) {
-        self.dict = DICT;
+        self.dict = *DICT.lock();
     }
     pub fn boin_index(e: char) -> Option<usize> {
         match e {
@@ -818,10 +851,29 @@ fn stepping_candidates_wraps_both_ways() {
 }
 
 #[test_case]
+fn dictionary_is_the_file_of_the_boot_volume() {
+    // scripts/launch_qemu.sh puts default/ime_dict.txt in the root
+    // directory. The text is used where the file was read to.
+    let file = find_root_file(DICT_FILE_NAME).expect("no dictionary file");
+    let dict = *DICT.lock();
+    assert!(!dict.is_empty());
+    assert_eq!(dict.as_ptr(), file.data().as_ptr());
+    assert_eq!(dict.len(), file.data().len());
+}
+
+#[test_case]
+fn dictionary_has_to_be_utf8() {
+    assert_eq!(dict_from_bytes("あめ\t雨\n".as_bytes()), Ok("あめ\t雨\n"));
+    // A file in another encoding, such as Shift_JIS, is refused.
+    assert!(dict_from_bytes(b"\x82\xa0\x82\xdf\t\x89\x4a\n").is_err());
+}
+
+#[test_case]
 fn dictionary_text_is_sorted_for_binary_search() {
+    let dict = *DICT.lock();
     let lines: Vec<&str> =
-        DICT.lines().filter(|l| !l.starts_with('#')).collect();
-    assert!(DICT.ends_with('\n'));
+        dict.lines().filter(|l| !l.starts_with('#')).collect();
+    assert!(dict.ends_with('\n'));
     assert!(lines.windows(2).all(|pair| {
         pair[0].split('\t').next() < pair[1].split('\t').next()
     }));
