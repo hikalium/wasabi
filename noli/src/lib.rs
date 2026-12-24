@@ -4,6 +4,7 @@
 
 pub mod allocator;
 pub mod args;
+pub mod bitmap;
 pub mod error;
 pub mod net;
 pub mod prelude;
