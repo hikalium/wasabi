@@ -35,6 +35,7 @@ use crate::keyboard::KeyEvent;
 use crate::mutex::Mutex;
 use crate::net;
 use crate::print;
+use crate::print::console_top;
 use crate::print::cursor_position;
 use crate::println;
 use crate::result::Result;
@@ -220,6 +221,7 @@ impl Console {
     fn update_candidate_window(&mut self) {
         let (cx, cy) = cursor_position();
         let (_, vh) = global_vram_resolutions();
+        let top = console_top();
         let buf = &mut *GLOBAL_VRAM.lock();
         if let Some(r) = self.candidate_window.take() {
             let _ = fill_rect(buf, 0x000000, r.x(), r.y(), r.w(), r.h());
@@ -229,9 +231,10 @@ impl Console {
         };
         let (page, selected) = candidate_page(candidates, index);
         // Below the start of the pending text. The line below the
-        // bottom one is the top one, as for the text writer.
+        // bottom one is the top one of the console, as for the text
+        // writer.
         let x = (cx - text_width(self.ime.pending())).max(0);
-        let y = if cy + 16 < vh { cy + 16 } else { 0 };
+        let y = if cy + 16 < vh { cy + 16 } else { top };
         let w = page.iter().map(|c| text_width(c) + 8).sum::<i64>() + 8;
         let _ = fill_rect(buf, 0x404040, x, y, w, 16);
         let mut cx = x + 8;
