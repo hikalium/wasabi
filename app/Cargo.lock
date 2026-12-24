@@ -15,6 +15,10 @@ name = "hello0"
 version = "0.1.0"
 
 [[package]]
+name = "paint"
+version = "0.1.0"
+
+[[package]]
 name = "readkey"
 version = "0.1.0"
 
