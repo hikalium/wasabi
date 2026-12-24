@@ -6,6 +6,7 @@ use crate::elf::R_X86_64_RELATIVE;
 use crate::result::Result;
 use crate::x86::enter_user_mode;
 use crate::x86::load_kernel_data_segments;
+use crate::x86::load_user_data_segments;
 use crate::x86::new_context;
 use crate::x86::round_up_to_multiple_of_page_size;
 use crate::x86::set_page_attr;
@@ -201,7 +202,8 @@ impl RunningApp {
             exit: None,
         })
     }
-    /// Lets the app run until it ends, and returns why it has ended.
+    /// Lets the app run until it waits for something or ends. Returns
+    /// why it has ended, or None when it has not ended yet.
     pub fn resume(&mut self) -> Result<Option<AppExit>> {
         if self.exit.is_some() {
             return Ok(self.exit);
@@ -235,6 +237,26 @@ extern "sysv64" fn start_current_app() -> ! {
     unsafe { enter_user_mode((*app).entry, (*app).stack.end()) }
 }
 
+/// Stops the app that is running for now, and lets the OS go on:
+/// resume() returns None. Call this in a system call that has to wait
+/// for something that the tasks of the OS bring, such as a key. It
+/// returns when the app is resumed. The caller must not hold a lock
+/// that the tasks of the OS take.
+pub fn yield_to_os() {
+    let app = CURRENT_APP.load(SeqCst);
+    if app.is_null() {
+        // The OS itself has called this, as a test of a system call
+        // does. It has the CPU already.
+        return;
+    }
+    // SAFETY: The same as in start_current_app(). OS_RSP is where
+    // resume() has stopped.
+    unsafe { switch_context(addr_of_mut!((*app).rsp), OS_RSP.load(SeqCst)) };
+    // resume() has put the data segment of the OS into the segment
+    // registers. The app gets its own back.
+    load_user_data_segments();
+}
+
 /// Ends the app that is running, and goes back to the OS: resume()
 /// returns `reason`. Call this while the app is stopped at an
 /// exception or a system call. It does not return, so the caller must
@@ -252,7 +274,7 @@ pub fn exit_current_app(reason: AppExit) -> ! {
 }
 
 /// A task that runs an app to its end. Every time the executor polls
-/// it, the app gets the CPU until it ends.
+/// it, the app gets the CPU until it waits for something or ends.
 pub struct AppTask {
     running: RunningApp,
     // The memory of the app, which has to stay while it runs
@@ -287,6 +309,9 @@ mod tests {
     use crate::elf::PT_LOAD;
     use crate::executor::block_on;
     use crate::fs::find_root_file;
+    use crate::input::KeyInput;
+    use crate::input::GLOBAL_INPUT_MANAGER;
+    use crate::keyboard::KeyEvent;
     use crate::x86::is_user_range;
 
     // Where the only segment of the file below asks to be put.
@@ -540,6 +565,52 @@ mod tests {
         assert_eq!(block_on(task), Ok(AppExit::Exited(-42)));
         // The OS itself is not an app, so there is nothing to end.
         assert!(CURRENT_APP.load(SeqCst).is_null());
+    }
+    #[test_case]
+    fn readkey_app_reads_the_keys_until_q() {
+        // No task runs in the unit tests, so type the keys in advance.
+        for k in [
+            KeyInput::Down(KeyEvent::Char('a')),
+            KeyInput::Up(KeyEvent::Char('a')),
+            KeyInput::Down(KeyEvent::ShiftLeft),
+            KeyInput::Down(KeyEvent::Enter),
+            KeyInput::Down(KeyEvent::Char('q')),
+            KeyInput::Down(KeyEvent::Char('z')),
+        ] {
+            GLOBAL_INPUT_MANAGER.push_key_input(k);
+        }
+        let file = find_root_file("readkey").expect("readkey is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+        // The app has taken the keys up to q and nothing more.
+        assert_eq!(
+            GLOBAL_INPUT_MANAGER.pop_key_input(),
+            Some(KeyInput::Down(KeyEvent::Char('z')))
+        );
+        assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
+    }
+    #[test_case]
+    fn app_that_waits_for_a_key_lets_the_os_run() {
+        let file = find_root_file("readkey").expect("readkey is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        let mut app = RunningApp::new(app.entry()).expect("no memory");
+        // No key has been typed. The app does not end, and the OS
+        // gets the CPU back each time.
+        for _ in 0..3 {
+            assert_eq!(app.resume(), Ok(None));
+            assert!(CURRENT_APP.load(SeqCst).is_null());
+        }
+        GLOBAL_INPUT_MANAGER
+            .push_key_input(KeyInput::Down(KeyEvent::Char('q')));
+        // The app goes on from where it has stopped, takes the key
+        // and ends.
+        let exit = loop {
+            if let Some(exit) = app.resume().expect("resume failed") {
+                break exit;
+            }
+        };
+        assert_eq!(exit, AppExit::Exited(0));
+        assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
     }
     #[test_case]
     fn retcode_app_exits_with_its_number() {
