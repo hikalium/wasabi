@@ -1,0 +1,8 @@
+# The apps that run on WasabiOS. They are built for another target
+# than the OS, so they have a workspace of their own.
+[workspace]
+resolver = "2"
+members = ["retcode"]
+
+[profile.release]
+strip = true
