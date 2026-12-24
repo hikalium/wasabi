@@ -39,11 +39,15 @@ const EFI_ACPI_TABLE_GUID: EfiGuid = EfiGuid {
     data3: [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81],
 };
 
+/// A status code that a function of the firmware returns. It is a
+/// number as wide as a pointer, and the firmware returns many values
+/// other than SUCCESS: every error code has the highest bit set.
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 #[must_use]
-#[repr(u64)]
-pub enum EfiStatus {
-    Success = 0,
+#[repr(transparent)]
+pub struct EfiStatus(usize);
+impl EfiStatus {
+    pub const SUCCESS: EfiStatus = EfiStatus(0);
 }
 
 #[repr(i64)]
@@ -184,6 +188,9 @@ pub struct EfiBootServicesTable {
 }
 impl EfiBootServicesTable {
     pub fn get_memory_map(&self, map: &mut MemoryMapHolder) -> EfiStatus {
+        // The firmware takes the size of the buffer here and puts back
+        // the size of the map, so set it again on every call.
+        map.memory_map_size = MEMORY_MAP_BUFFER_SIZE;
         (self.get_memory_map)(
             &mut map.memory_map_size,
             map.memory_map_buffer.as_mut_ptr(),
@@ -273,7 +280,7 @@ fn locate_graphic_protocol<'a>(
         &mut graphic_output_protocol as *mut *mut EfiGraphicsOutputProtocol
             as *mut *mut EfiVoid,
     );
-    if status != EfiStatus::Success {
+    if status != EfiStatus::SUCCESS {
         return Err("Failed to locate graphics output protocol");
     }
     Ok(unsafe { &*graphic_output_protocol })
@@ -296,7 +303,7 @@ pub fn locate_loaded_image_protocol(
         &mut graphic_output_protocol as *mut *mut EfiLoadedImageProtocol
             as *mut *mut EfiVoid,
     );
-    if status != EfiStatus::Success {
+    if status != EfiStatus::SUCCESS {
         return Err("Failed to locate graphics output protocol");
     }
     Ok(unsafe { &*graphic_output_protocol })
@@ -354,13 +361,103 @@ pub fn exit_from_efi_boot_services(
 ) {
     loop {
         let status = efi_system_table.boot_services.get_memory_map(memory_map);
-        assert_eq!(status, EfiStatus::Success);
+        assert_eq!(status, EfiStatus::SUCCESS);
         let status = (efi_system_table.boot_services.exit_boot_services)(
             image_handle,
             memory_map.map_key,
         );
-        if status == EfiStatus::Success {
+        if status == EfiStatus::SUCCESS {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::ptr::null;
+    use core::sync::atomic::AtomicUsize;
+    use core::sync::atomic::Ordering;
+
+    const EFI_INVALID_PARAMETER: EfiStatus = EfiStatus(0x8000_0000_0000_0002);
+    const EFI_BUFFER_TOO_SMALL: EfiStatus = EfiStatus(0x8000_0000_0000_0005);
+    static NEWEST_MAP_KEY: AtomicUsize = AtomicUsize::new(0);
+
+    // Stands in for the firmware: every call hands out a new map key,
+    // and reports the size of the map, which is one descriptor.
+    extern "win64" fn fake_get_memory_map(
+        memory_map_size: *mut usize,
+        _memory_map: *mut u8,
+        map_key: *mut usize,
+        descriptor_size: *mut usize,
+        _descriptor_version: *mut u32,
+    ) -> EfiStatus {
+        unsafe {
+            if *memory_map_size < MEMORY_MAP_BUFFER_SIZE {
+                return EFI_BUFFER_TOO_SMALL;
+            }
+            *memory_map_size = size_of::<EfiMemoryDescriptor>();
+            *descriptor_size = size_of::<EfiMemoryDescriptor>();
+            *map_key = NEWEST_MAP_KEY.fetch_add(1, Ordering::SeqCst) + 1;
+        }
+        EfiStatus::SUCCESS
+    }
+    // Stands in for the firmware: refuses the first map key, as if the
+    // memory map had changed after the OS read it.
+    extern "win64" fn fake_exit_boot_services(
+        _image_handle: EfiHandle,
+        map_key: usize,
+    ) -> EfiStatus {
+        if map_key == 1 {
+            EFI_INVALID_PARAMETER
+        } else {
+            EfiStatus::SUCCESS
+        }
+    }
+    extern "win64" fn fake_handle_protocol(
+        _handle: EfiHandle,
+        _protocol: *const EfiGuid,
+        _interface: *mut *mut EfiVoid,
+    ) -> EfiStatus {
+        EFI_INVALID_PARAMETER
+    }
+    extern "win64" fn fake_locate_protocol(
+        _protocol: *const EfiGuid,
+        _registration: *const EfiVoid,
+        _interface: *mut *mut EfiVoid,
+    ) -> EfiStatus {
+        EFI_INVALID_PARAMETER
+    }
+    static FAKE_BOOT_SERVICES: EfiBootServicesTable = EfiBootServicesTable {
+        _reserved0: [0; 7],
+        get_memory_map: fake_get_memory_map,
+        _reserved2: [0; 11],
+        handle_protocol: fake_handle_protocol,
+        _reserved1: [0; 9],
+        exit_boot_services: fake_exit_boot_services,
+        _reserved4: [0; 10],
+        locate_protocol: fake_locate_protocol,
+    };
+
+    fn fake_system_table() -> EfiSystemTable {
+        EfiSystemTable {
+            _reserved0: [0; 12],
+            boot_services: &FAKE_BOOT_SERVICES,
+            number_of_table_entries: 0,
+            configuration_table: null(),
+        }
+    }
+
+    #[test_case]
+    fn efi_status_tells_an_error_from_success() {
+        assert_eq!(EfiStatus(0), EfiStatus::SUCCESS);
+        assert_ne!(EFI_INVALID_PARAMETER, EfiStatus::SUCCESS);
+    }
+    #[test_case]
+    fn exit_from_efi_boot_services_tries_again_with_a_new_map_key() {
+        let mut memory_map = MemoryMapHolder::new();
+        exit_from_efi_boot_services(0, &fake_system_table(), &mut memory_map);
+        assert_eq!(memory_map.map_key, 2);
+        assert_eq!(memory_map.memory_map_size, memory_map.descriptor_size);
     }
 }
