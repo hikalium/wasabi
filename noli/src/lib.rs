@@ -5,6 +5,7 @@
 pub mod allocator;
 pub mod args;
 pub mod error;
+pub mod net;
 pub mod prelude;
 pub mod print;
 pub mod sys;
