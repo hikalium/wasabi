@@ -6,6 +6,8 @@ use crate::executor::sleep;
 use crate::executor::spawn_global;
 use crate::executor::yield_execution;
 use crate::font::get_glyph_width;
+use crate::fs::find_root_file;
+use crate::fs::root_files;
 use crate::graphics::draw_button;
 use crate::graphics::draw_line;
 use crate::graphics::draw_str_fg;
@@ -519,6 +521,25 @@ pub fn run_cmd_reboot(_args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+pub fn run_cmd_ls(_args: &[&str]) -> Result<()> {
+    for file in root_files() {
+        println!("{:>8} {}", file.data().len(), file.name());
+    }
+    Ok(())
+}
+
+pub fn run_cmd_cat(args: &[&str]) -> Result<()> {
+    let name = args.get(1).ok_or("Usage: cat <file>")?;
+    let file = find_root_file(name).ok_or("No such file")?;
+    let text = core::str::from_utf8(file.data())
+        .or(Err("Not a text file in UTF-8"))?;
+    print!("{text}");
+    if !text.ends_with('\n') {
+        println!();
+    }
+    Ok(())
+}
+
 pub fn run_cmd(cmdline: &str) -> Result<()> {
     let args = cmdline.trim();
     let args: Vec<&str> = args.split(' ').collect();
@@ -537,6 +558,8 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             "reboot" | "r" => run_cmd_reboot(&args),
             "uname" => run_cmd_uname(&args),
             "demo" => run_cmd_demo(&args),
+            "ls" => run_cmd_ls(&args),
+            "cat" => run_cmd_cat(&args),
             "hello" => {
                 println!("こんにちは");
                 Ok(())
