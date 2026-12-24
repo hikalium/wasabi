@@ -14,6 +14,10 @@ cp ${PATH_TO_EFI} mnt/EFI/BOOT/BOOTX64.EFI
 find app/target/x86_64-unknown-none/release \
   -maxdepth 1 -type f -executable -exec cp {} mnt/ \;
 cp default/* mnt/
+# scripts/run_with_app.sh names one more app, built somewhere else.
+if [ -f "${WITH_APP_BIN}" ]; then
+  cp "${WITH_APP_BIN}" mnt/
+fi
 set +e
 mkdir -p log
 
