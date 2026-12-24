@@ -12,8 +12,9 @@
 //! they come after the manuscript's words in each candidate list, since
 //! nothing is known about how often they are used. See `wiktionary.rs`.
 //!
-//! Writes `src/ime_dict.txt` in the wasabi repository and appends every
-//! kanji and katakana seen to `third_party/unifont/chars_to_include.txt`
+//! Writes `default/ime_dict.txt` in the wasabi repository, with the
+//! files that go to the boot volume of the OS, and appends every kanji
+//! and katakana seen to `third_party/unifont/chars_to_include.txt`
 //! there. With `--bdf <unifont_jp.bdf>` it also regenerates
 //! `third_party/unifont/glyphs.txt` from that font (downloading it first
 //! if the file is missing); see `glyphs.rs`. With no inputs, the
@@ -284,7 +285,7 @@ fn main() -> Result<()> {
         }
     }
     let dict = build_dict(&counts);
-    let dict_txt = args.repo.join("src/ime_dict.txt");
+    let dict_txt = args.repo.join("default/ime_dict.txt");
     // The words of Wiktionary come with its license.
     let credit = if args.wiktionary.is_some() {
         wiktionary::CREDIT
