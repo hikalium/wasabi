@@ -2,7 +2,7 @@
 # than the OS, so they have a workspace of their own.
 [workspace]
 resolver = "2"
-members = ["retcode"]
+members = ["hacked", "retcode"]
 
 [profile.release]
 strip = true
