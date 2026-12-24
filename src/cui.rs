@@ -27,6 +27,7 @@ use crate::input::PointerPosition;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::ip::IpV4Addr;
 use crate::keyboard::KeyEvent;
+use crate::mutex::Mutex;
 use crate::net;
 use crate::print;
 use crate::print::cursor_position;
@@ -34,9 +35,12 @@ use crate::println;
 use crate::result::Result;
 use crate::tablet::set_debug_mouse;
 use crate::warn;
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::future::Future;
 use core::mem::swap;
+use core::pin::Pin;
 use core::ptr::write_volatile;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
@@ -313,7 +317,11 @@ impl Console {
                     let mut prev_cmd = String::new();
                     swap(&mut prev_cmd, &mut self.input_buf);
                     self.prev_cmd = Some(prev_cmd);
-                    print!("> ");
+                    // A foreground job owns the screen until it ends,
+                    // so the prompt waits for that.
+                    if !has_foreground_job() {
+                        print!("> ");
+                    }
                     return;
                 }
             }
@@ -343,6 +351,34 @@ impl Console {
     }
 }
 
+// A command that wants the keys for itself leaves its work here
+// instead of spawning it. The console task then runs it to the end
+// before taking the next key, so the keys typed in the meantime are
+// left in the queue for the job to take.
+type ForegroundJob = Pin<Box<dyn Future<Output = Result<()>>>>;
+static FOREGROUND_JOB: Mutex<Option<ForegroundJob>> = Mutex::new(None);
+pub fn run_in_foreground(job: impl Future<Output = Result<()>> + 'static) {
+    *FOREGROUND_JOB.lock() = Some(Box::pin(job));
+}
+fn has_foreground_job() -> bool {
+    FOREGROUND_JOB.lock().is_some()
+}
+
+// Hands one key input to the Console. When that made a command leave
+// a foreground job, runs the job to the end and shows the prompt that
+// the Console held back.
+async fn handle_key_input(console: &mut Console, k: KeyInput) {
+    console.handle_key_input(k);
+    // Take the job out first: the lock must not be held while it runs.
+    let job = FOREGROUND_JOB.lock().take();
+    if let Some(job) = job {
+        if let Err(e) = job.await {
+            error!("{e}");
+        }
+        print!("> ");
+    }
+}
+
 // The one Console of the system. Every device with keys puts its
 // inputs into GLOBAL_INPUT_MANAGER, and this task hands them to the
 // Console in the order they arrived.
@@ -350,7 +386,7 @@ pub async fn console_task() -> Result<()> {
     let mut console = Console::default();
     loop {
         while let Some(k) = GLOBAL_INPUT_MANAGER.pop_key_input() {
-            console.handle_key_input(k);
+            handle_key_input(&mut console, k).await;
         }
         sleep(Duration::from_millis(10)).await;
     }
@@ -727,8 +763,14 @@ fn draw_stroke<T: Bitmap>(
 }
 
 async fn demo_paint_task() -> Result<()> {
+    info!("Hold the left button to draw. Press q to quit.");
     let mut prev = GLOBAL_INPUT_MANAGER.current_mouse_state();
     loop {
+        while let Some(k) = GLOBAL_INPUT_MANAGER.pop_key_input() {
+            if k == KeyInput::Down(KeyEvent::Char('q')) {
+                return Ok(());
+            }
+        }
         let curr = GLOBAL_INPUT_MANAGER.current_mouse_state();
         draw_stroke(&mut *GLOBAL_VRAM.lock(), 0xffffff, prev, curr);
         prev = curr;
@@ -792,7 +834,7 @@ pub fn run_cmd_demo(args: &[&str]) -> Result<()> {
     match subcmd {
         "mouse" => spawn_global(demo_mouse_event_inject_task()),
         "button" => spawn_global(demo_button_task()),
-        "paint" => spawn_global(demo_paint_task()),
+        "paint" => run_in_foreground(demo_paint_task()),
         _ => {
             info!("Usage:");
             info!("- demo mouse");
@@ -813,6 +855,37 @@ fn key_inputs_reach_the_console_as_down_and_up() {
     con.handle_key_input(KeyInput::Down(KeyEvent::Char('a')));
     con.handle_key_input(KeyInput::Up(KeyEvent::Char('a')));
     assert_eq!(con.input_buf, "a");
+}
+
+#[cfg(test)]
+mod foreground_tests {
+    use super::*;
+    use crate::executor::block_on;
+
+    #[test_case]
+    fn foreground_job_takes_the_keys_until_it_ends() {
+        block_on(async {
+            let mut con = Console::default();
+            for c in "demo paint".chars() {
+                let k = KeyInput::Down(KeyEvent::Char(c));
+                handle_key_input(&mut con, k).await;
+            }
+            // Typed while the command starts: x and q are for the
+            // paint demo, which ends at q, and z is for the Console.
+            for c in "xqz".chars() {
+                GLOBAL_INPUT_MANAGER
+                    .push_key_input(KeyInput::Down(KeyEvent::Char(c)));
+            }
+            handle_key_input(&mut con, KeyInput::Down(KeyEvent::Enter)).await;
+            assert!(!has_foreground_job());
+            assert_eq!(con.input_buf, "");
+            let z = KeyInput::Down(KeyEvent::Char('z'));
+            assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), Some(z));
+            assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
+            Ok(())
+        })
+        .unwrap();
+    }
 }
 
 #[test_case]
