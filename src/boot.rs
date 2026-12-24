@@ -3,6 +3,7 @@ use crate::error;
 use crate::executor::sleep;
 use crate::executor::spawn_global;
 use crate::executor::start_global_executor;
+use crate::fs::init_root_files;
 use crate::gui::set_global_vram;
 use crate::info;
 use crate::init::init_acpi;
@@ -67,6 +68,7 @@ pub fn setup_system(
     set_global_vram(vram);
     let acpi = efi_system_table.acpi_table().expect("ACPI table not found");
     init_acpi(acpi);
+    init_root_files(image_handle, efi_system_table);
 
     let memory_map = init_basic_runtime(image_handle, efi_system_table);
     info!("Hello, Non-UEFI world!");
