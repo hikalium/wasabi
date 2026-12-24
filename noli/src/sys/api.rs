@@ -85,4 +85,23 @@ pub trait SystemApi {
     fn nslookup(_host: &str, _result: &mut [RawIpV4Addr]) -> i64 {
         unimplemented!()
     }
+    /// Opens a TCP connection to `port` of the address `ip`. Returns
+    /// the handle of the connection, which is not negative, or a
+    /// negative number when the connection could not be opened. Only
+    /// the connection that was opened last can be used.
+    fn open_tcp_socket(_ip: RawIpV4Addr, _port: u16) -> i64 {
+        unimplemented!()
+    }
+    /// Sends `buf` over the connection of `handle`. Returns how many
+    /// bytes were sent, or a negative number when it failed.
+    fn write_to_tcp_socket(_handle: i64, _buf: &[u8]) -> i64 {
+        unimplemented!()
+    }
+    /// Reads what has arrived on the connection of `handle` into
+    /// `buf`, after waiting for the first byte. Returns how many
+    /// bytes were read, 0 when the peer has closed the connection
+    /// and nothing is left, or a negative number when it failed.
+    fn read_from_tcp_socket(_handle: i64, _buf: &mut [u8]) -> i64 {
+        unimplemented!()
+    }
 }
