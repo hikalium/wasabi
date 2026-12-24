@@ -26,3 +26,9 @@ harness = false
 [[test]]
 name = "http_get"
 harness = false
+
+# In-OS integration test: runs the apps that use the network through
+# the system calls of the OS.
+[[test]]
+name = "net_apps"
+harness = false
