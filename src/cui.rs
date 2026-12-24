@@ -28,6 +28,7 @@ use crate::input::KeyInput;
 use crate::input::MouseEvent;
 use crate::input::PointerPosition;
 use crate::input::GLOBAL_INPUT_MANAGER;
+use crate::ip::parse_ipv4;
 use crate::ip::IpV4Addr;
 use crate::keyboard::KeyEvent;
 use crate::mutex::Mutex;
@@ -605,22 +606,6 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
     }
 }
 
-fn parse_ipv4(s: &str) -> Result<IpV4Addr> {
-    let mut octets = [0u8; 4];
-    let mut i = 0;
-    for part in s.split('.') {
-        if i >= 4 {
-            return Err("IP: too many octets");
-        }
-        octets[i] = part.parse().map_err(|_| "IP: bad octet")?;
-        i += 1;
-    }
-    if i != 4 {
-        return Err("IP: expected 4 octets");
-    }
-    Ok(IpV4Addr::new(octets))
-}
-
 async fn ping_once(target: IpV4Addr, seq: u16) -> Result<()> {
     match net::ping_once_result(target, seq).await? {
         Some((rtt, src)) => {
@@ -702,10 +687,7 @@ pub fn run_cmd_dns(args: &[&str]) -> Result<()> {
 /// part may be an IPv4 address or a name to look up with DNS first.
 async fn curl(url: String) -> Result<()> {
     let (host, path) = http::split_url(&url);
-    let addr = match parse_ipv4(host) {
-        Ok(addr) => addr,
-        Err(_) => net::getaddrinfo(host, net::default_dns_server()).await?[0],
-    };
+    let addr = net::lookup_host(host).await?[0];
     let res = http::http_get(addr, host, path).await?;
     if res.status != 200 {
         println!("curl: the server answered with status {}", res.status);
