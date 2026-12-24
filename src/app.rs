@@ -3,6 +3,7 @@ extern crate alloc;
 use crate::elf::Elf64Header;
 use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
+use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::result::Result;
 use crate::x86::round_up_to_multiple_of_page_size;
 use crate::x86::run_in_user_mode;
@@ -139,6 +140,7 @@ impl LoadedApp {
     /// it stopped.
     pub fn run(&self) -> Result<AppExit> {
         let stack = AppPages::alloc(STACK_SIZE)?;
+        GLOBAL_INPUT_MANAGER.clear_app_mouse_events();
         // SAFETY: The entry point and the stack are in the pages
         // that are given to ring 3, and nothing else is.
         unsafe { run_in_user_mode(self.entry, stack.end()) }
@@ -155,7 +157,6 @@ mod tests {
     use crate::elf::PT_LOAD;
     use crate::fs::find_root_file;
     use crate::input::KeyInput;
-    use crate::input::GLOBAL_INPUT_MANAGER;
     use crate::keyboard::KeyEvent;
     use crate::x86::is_user_range;
     use alloc::vec::Vec;
@@ -375,6 +376,14 @@ mod tests {
             Some(KeyInput::Down(KeyEvent::Char('z')))
         );
         assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
+    }
+    #[test_case]
+    fn paint_app_ends_when_q_is_typed() {
+        GLOBAL_INPUT_MANAGER
+            .push_key_input(KeyInput::Down(KeyEvent::Char('q')));
+        let file = find_root_file("paint").expect("paint is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
     }
     #[test_case]
     fn retcode_app_exits_with_its_number() {
