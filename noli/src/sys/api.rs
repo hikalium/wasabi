@@ -54,6 +54,10 @@ pub trait SystemApi {
     fn draw_point(_x: i64, _y: i64, _color: u32) -> u64 {
         unimplemented!()
     }
+    /// Does nothing but go to the OS and back. Returns 0.
+    fn noop() -> u64 {
+        unimplemented!()
+    }
     /// Returns a character that was typed, or None when there is
     /// none yet. The OS does its own work in the meantime.
     fn read_key() -> Option<char> {
