@@ -75,6 +75,28 @@ impl Drop for AppPages {
     }
 }
 
+/// Lays out the arguments of an app as the bytes that the app reads.
+///
+/// The bytes start with their own number as a u64, since the app
+/// gets nothing but their address. Each argument follows as its
+/// length as a u64 and its bytes. All the numbers are little-endian.
+/// For example, the arguments ["zero", "one"] become 31 bytes:
+/// 31, 4, "zero", 3, "one".
+pub fn serialize_args(args: &[&str]) -> Vec<u8> {
+    let size = args
+        .iter()
+        .map(|arg| size_of::<u64>() + arg.len())
+        .sum::<usize>()
+        + size_of::<u64>();
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend((size as u64).to_le_bytes());
+    for arg in args {
+        bytes.extend((arg.len() as u64).to_le_bytes());
+        bytes.extend(arg.as_bytes());
+    }
+    bytes
+}
+
 const STACK_SIZE: usize = 1024 * 1024;
 // The stack that the OS uses for one app. The system calls of the app
 // run on it.
@@ -160,7 +182,12 @@ impl LoadedApp {
     /// this is for an app that does not wait for the tasks of the OS,
     /// as in the tests. AppTask runs an app next to them.
     pub fn run(&self) -> Result<AppExit> {
-        let mut app = RunningApp::new(self.entry)?;
+        self.run_with_args(&[])
+    }
+    /// Runs the app like run(), with the words of the command line
+    /// that started it. The first of them is the name of the app.
+    pub fn run_with_args(&self, args: &[&str]) -> Result<AppExit> {
+        let mut app = RunningApp::new(self.entry, args)?;
         loop {
             if let Some(exit) = app.resume()? {
                 return Ok(exit);
@@ -181,6 +208,9 @@ pub struct RunningApp {
     entry: u64,
     // The app itself runs on this stack, in ring 3.
     stack: AppPages,
+    // The bytes that serialize_args() has made. The app reads them
+    // in ring 3, so they are in pages of their own.
+    args: AppPages,
     // The OS runs on this stack for the app: first to start it, and
     // then at each of its system calls. Ring 3 has no access to it.
     kernel_stack: Vec<u64>,
@@ -189,8 +219,11 @@ pub struct RunningApp {
     exit: Option<AppExit>,
 }
 impl RunningApp {
-    fn new(entry: u64) -> Result<Self> {
+    fn new(entry: u64, args: &[&str]) -> Result<Self> {
         let stack = AppPages::alloc(STACK_SIZE)?;
+        let bytes = serialize_args(args);
+        let mut args = AppPages::alloc(bytes.len())?;
+        args.as_mut_slice()[..bytes.len()].copy_from_slice(&bytes);
         let mut kernel_stack = vec![0u64; KERNEL_STACK_SIZE / size_of::<u64>()];
         let top = kernel_stack.as_mut_ptr_range().end as u64;
         // SAFETY: `top` is the end of the memory of kernel_stack.
@@ -199,6 +232,7 @@ impl RunningApp {
         Ok(Self {
             entry,
             stack,
+            args,
             kernel_stack,
             rsp,
             exit: None,
@@ -237,6 +271,18 @@ extern "sysv64" fn start_current_app() -> ! {
     // until the app switches back. The entry point and the stack are
     // in the pages that are given to ring 3, and nothing else is.
     unsafe { enter_user_mode((*app).entry, (*app).stack.end()) }
+}
+
+/// Returns the address of the arguments of the app that is running,
+/// or 0 when no app is running. The get_args_region system call
+/// returns this.
+pub fn args_region() -> u64 {
+    let app = CURRENT_APP.load(SeqCst);
+    if app.is_null() {
+        return 0;
+    }
+    // SAFETY: The same as in start_current_app().
+    unsafe { (*app).args.start() }
 }
 
 /// Stops the app that is running for now, and lets the OS go on:
@@ -283,9 +329,11 @@ pub struct AppTask {
     _app: LoadedApp,
 }
 impl AppTask {
-    pub fn new(app: LoadedApp) -> Result<Self> {
+    /// `args` are the words of the command line that starts the app.
+    /// The first of them is the name of the app.
+    pub fn new(app: LoadedApp, args: &[&str]) -> Result<Self> {
         Ok(Self {
-            running: RunningApp::new(app.entry)?,
+            running: RunningApp::new(app.entry, args)?,
             _app: app,
         })
     }
@@ -503,6 +551,50 @@ mod tests {
         assert_eq!(run_print(Some(u64::MAX), 2), -1);
     }
     #[test_case]
+    fn args_are_laid_out_with_their_lengths() {
+        let mut expected = Vec::new();
+        expected.extend(31u64.to_le_bytes());
+        expected.extend(4u64.to_le_bytes());
+        expected.extend(b"zero");
+        expected.extend(3u64.to_le_bytes());
+        expected.extend(b"one");
+        assert_eq!(serialize_args(&["zero", "one"]), expected);
+        assert_eq!(serialize_args(&[]), 8u64.to_le_bytes());
+        assert_eq!(serialize_args(&[""]).len(), 16);
+    }
+    #[test_case]
+    fn app_gets_its_args_with_the_get_args_region_system_call() {
+        // mov edx, 6 (get_args_region); syscall
+        // mov rsi, [rax]; add rsi, [rax + 8]; movzx eax, byte [rax + 16]
+        // add rsi, rax; xor edx, edx (exit); syscall
+        #[rustfmt::skip]
+        let code = [
+            0xba, 0x06, 0x00, 0x00, 0x00,
+            0x0f, 0x05,
+            0x48, 0x8b, 0x30,
+            0x48, 0x03, 0x70, 0x08,
+            0x0f, 0xb6, 0x40, 0x10,
+            0x48, 0x01, 0xc6,
+            0x31, 0xd2,
+            0x0f, 0x05,
+        ];
+        let (file, _) = build_elf(&code, &[]);
+        let app = LoadedApp::load(&file).expect("load failed");
+        // The size of the bytes, the length of the first argument and
+        // its first byte
+        assert_eq!(
+            app.run_with_args(&["zero", "one"]),
+            Ok(AppExit::Exited(31 + 4 + b'z' as i64))
+        );
+        // With no argument, there are still the bytes of the size.
+        assert_eq!(args_region(), 0);
+        let code = &code[..10];
+        let exit = [0x31, 0xd2, 0x0f, 0x05];
+        let (file, _) = build_elf(&[code, &exit].concat(), &[]);
+        let app = LoadedApp::load(&file).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(8)));
+    }
+    #[test_case]
     fn hello0_app_prints_and_exits() {
         let file = find_root_file("hello0").expect("hello0 is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
@@ -512,7 +604,7 @@ mod tests {
     fn app_task_runs_an_app_to_its_end() {
         let file = find_root_file("retcode").expect("retcode is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
-        let task = AppTask::new(app).expect("no memory for the stacks");
+        let task = AppTask::new(app, &[]).expect("no memory for the stacks");
         assert_eq!(block_on(task), Ok(AppExit::Exited(-42)));
         // The OS itself is not an app, so there is nothing to end.
         assert!(CURRENT_APP.load(SeqCst).is_null());
@@ -544,7 +636,7 @@ mod tests {
     fn app_that_waits_for_a_key_lets_the_os_run() {
         let file = find_root_file("readkey").expect("readkey is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
-        let mut app = RunningApp::new(app.entry()).expect("no memory");
+        let mut app = RunningApp::new(app.entry(), &[]).expect("no memory");
         // No key has been typed. The app does not end, and the OS
         // gets the CPU back each time.
         for _ in 0..3 {
