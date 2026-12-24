@@ -1,4 +1,4 @@
-use crate::cui::Console;
+use crate::cui::console_task;
 use crate::error;
 use crate::executor::sleep;
 use crate::executor::spawn_global;
@@ -14,6 +14,8 @@ use crate::init::init_hpet;
 use crate::init::init_paging;
 use crate::init::init_pci;
 use crate::input::input_task;
+use crate::input::KeyInput;
+use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::keyboard::KeyEvent;
 use crate::print::hexdump_struct;
 use crate::println;
@@ -82,15 +84,15 @@ pub fn setup_system(
             return Err("serial: loopback test failed");
         }
         info!("Started to monitor serial port");
-        // The serial line is another way to talk to the command shell:
-        // feed every received character into a Console of its own.
-        // Terminals send CR for the Enter key, which the Console
-        // normalizes into a newline that triggers the command.
-        let mut console = Console::default();
+        // The serial line is another keyboard: every received
+        // character goes in as a key that went down. Terminals send
+        // CR for the Enter key, which the Console normalizes into a
+        // newline that triggers the command.
         loop {
             if let Some(v) = sp.try_read() {
                 if let Some(c) = char::from_u32(v as u32) {
-                    console.handle_key_down(KeyEvent::Char(c));
+                    GLOBAL_INPUT_MANAGER
+                        .push_key_input(KeyInput::Down(KeyEvent::Char(c)));
                 } else {
                     warn!("serial input: not a char: {v:#04X}");
                 }
@@ -100,6 +102,7 @@ pub fn setup_system(
     };
     spawn_global(serial_task);
     spawn_global(input_task());
+    spawn_global(console_task());
     spawn_global(ps2kbd_task());
 
     descriptor_tables
