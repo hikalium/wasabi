@@ -21,6 +21,7 @@ use crate::ime::InputMethodEditor;
 use crate::info;
 use crate::init::EFI_MEMORY_MAP;
 use crate::init::REBOOT_PARAMS;
+use crate::input::KeyInput;
 use crate::input::MouseEvent;
 use crate::input::PointerPosition;
 use crate::input::GLOBAL_INPUT_MANAGER;
@@ -41,9 +42,8 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 
-// IME on/off is global state shared by every Console instance (the USB
-// keyboard and the remote console each own their own Console), and is
-// also driven by the `ime` command which runs outside any Console.
+// IME on/off is global state: the Console reads it on every key, and
+// the `ime` command, which runs outside the Console, changes it.
 static IS_IME_ENABLED: AtomicBool = AtomicBool::new(false);
 pub fn is_ime_enabled() -> bool {
     IS_IME_ENABLED.load(Ordering::Relaxed)
@@ -334,6 +334,25 @@ impl Console {
             KeyEvent::ShiftLeft => self.shift_is_pressed = false,
             _ => {}
         }
+    }
+    pub fn handle_key_input(&mut self, k: KeyInput) {
+        match k {
+            KeyInput::Down(e) => self.handle_key_down(e),
+            KeyInput::Up(e) => self.handle_key_up(e),
+        }
+    }
+}
+
+// The one Console of the system. Every device with keys puts its
+// inputs into GLOBAL_INPUT_MANAGER, and this task hands them to the
+// Console in the order they arrived.
+pub async fn console_task() -> Result<()> {
+    let mut console = Console::default();
+    loop {
+        while let Some(k) = GLOBAL_INPUT_MANAGER.pop_key_input() {
+            console.handle_key_input(k);
+        }
+        sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -782,6 +801,18 @@ pub fn run_cmd_demo(args: &[&str]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test_case]
+fn key_inputs_reach_the_console_as_down_and_up() {
+    let mut con = Console::default();
+    con.handle_key_input(KeyInput::Down(KeyEvent::ShiftLeft));
+    assert!(con.shift_is_pressed);
+    con.handle_key_input(KeyInput::Up(KeyEvent::ShiftLeft));
+    assert!(!con.shift_is_pressed);
+    con.handle_key_input(KeyInput::Down(KeyEvent::Char('a')));
+    con.handle_key_input(KeyInput::Up(KeyEvent::Char('a')));
+    assert_eq!(con.input_buf, "a");
 }
 
 #[test_case]
