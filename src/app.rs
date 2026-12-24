@@ -3,6 +3,7 @@ extern crate alloc;
 use crate::elf::Elf64Header;
 use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
+use crate::executor::no_op_waker;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::result::Result;
 use crate::x86::enter_user_mode;
@@ -23,6 +24,7 @@ use alloc::vec::Vec;
 use core::alloc::Layout;
 use core::future::Future;
 use core::mem::size_of;
+use core::pin::pin;
 use core::pin::Pin;
 use core::ptr::addr_of_mut;
 use core::ptr::null_mut;
@@ -305,6 +307,24 @@ pub fn yield_to_os() {
     load_user_data_segments();
 }
 
+/// Runs `future` to its end in a system call of the app that is
+/// running, and returns its output. Whenever the future has to wait,
+/// the app gives the CPU to the OS, like in yield_to_os(), and the
+/// future is polled again when the app is resumed. This is for a
+/// system call that waits for something that only a task of the OS
+/// brings, such as a packet from the network.
+pub fn block_on_with_tasks<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    let waker = no_op_waker();
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        yield_to_os();
+    }
+}
+
 /// Ends the app that is running, and goes back to the OS: resume()
 /// returns `reason`. Call this while the app is stopped at an
 /// exception or a system call. It does not return, so the caller must
@@ -358,6 +378,7 @@ mod tests {
     use crate::elf::PT_DYNAMIC;
     use crate::elf::PT_LOAD;
     use crate::executor::block_on;
+    use crate::executor::yield_execution;
     use crate::fs::find_root_file;
     use crate::input::KeyInput;
     use crate::keyboard::KeyEvent;
@@ -727,6 +748,34 @@ mod tests {
         let app = LoadedApp::load(file.data()).expect("load failed");
         // 1 + 4 + 9 + ... + 100
         assert_eq!(app.run(), Ok(AppExit::Exited(385)));
+    }
+    // Runs on the kernel stack of an app, like a system call that
+    // waits: only the OS changes COUNT.
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    extern "sysv64" fn wait_for_count() -> ! {
+        let count = block_on_with_tasks(async {
+            while COUNT.load(SeqCst) < 3 {
+                yield_execution().await;
+            }
+            COUNT.load(SeqCst)
+        });
+        exit_current_app(AppExit::Exited(count as i64))
+    }
+    #[test_case]
+    fn block_on_with_tasks_gives_the_cpu_to_the_os_while_it_waits() {
+        COUNT.store(0, SeqCst);
+        let mut app = RunningApp::new(0, &[]).expect("no memory");
+        // Start the code above in place of an app in ring 3.
+        let top = app.kernel_stack.as_mut_ptr_range().end as u64;
+        // SAFETY: `top` is the end of the memory of kernel_stack.
+        app.rsp = unsafe { new_context(top, wait_for_count) };
+        // block_on() would wait forever in the app. This one comes
+        // back to the OS each time its future has to wait.
+        for _ in 0..3 {
+            assert_eq!(app.resume(), Ok(None));
+            COUNT.fetch_add(1, SeqCst);
+        }
+        assert_eq!(app.resume(), Ok(Some(AppExit::Exited(3))));
     }
     #[test_case]
     fn retcode_app_exits_with_its_number() {
