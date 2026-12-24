@@ -762,17 +762,38 @@ fn draw_stroke<T: Bitmap>(
     }
 }
 
+// The colors of the paint demo, each with the key that picks it.
+const PAINT_COLORS: [(char, u32); 4] = [
+    ('r', 0xff0000),
+    ('g', 0x00ff00),
+    ('b', 0x0000ff),
+    ('w', 0xffffff),
+];
+
+fn paint_color(key: char) -> Option<u32> {
+    PAINT_COLORS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, c)| *c)
+}
+
 async fn demo_paint_task() -> Result<()> {
-    info!("Hold the left button to draw. Press q to quit.");
+    info!("Hold the left button to draw.");
+    info!("Press r, g, b or w to pick a color, and q to quit.");
+    let mut color = 0xffffff;
     let mut prev = GLOBAL_INPUT_MANAGER.current_mouse_state();
     loop {
         while let Some(k) = GLOBAL_INPUT_MANAGER.pop_key_input() {
-            if k == KeyInput::Down(KeyEvent::Char('q')) {
-                return Ok(());
+            match k {
+                KeyInput::Down(KeyEvent::Char('q')) => return Ok(()),
+                KeyInput::Down(KeyEvent::Char(c)) => {
+                    color = paint_color(c).unwrap_or(color);
+                }
+                _ => {}
             }
         }
         let curr = GLOBAL_INPUT_MANAGER.current_mouse_state();
-        draw_stroke(&mut *GLOBAL_VRAM.lock(), 0xffffff, prev, curr);
+        draw_stroke(&mut *GLOBAL_VRAM.lock(), color, prev, curr);
         prev = curr;
         sleep(Duration::from_millis(10)).await;
     }
@@ -781,6 +802,7 @@ async fn demo_paint_task() -> Result<()> {
 #[cfg(test)]
 mod paint_tests {
     use super::draw_stroke;
+    use super::paint_color;
     use crate::bitmap::BitmapBuffer;
     use crate::graphics::Bitmap;
     use crate::input::MouseButtonState;
@@ -817,6 +839,15 @@ mod paint_tests {
             assert_eq!(buf.pixel_at_mut(x, 2).copied(), Some(COLOR));
         }
         assert_eq!(count_drawn(&mut buf), 4);
+    }
+
+    #[test_case]
+    fn keys_pick_the_primary_colors_and_white() {
+        assert_eq!(paint_color('r'), Some(0xff0000));
+        assert_eq!(paint_color('g'), Some(0x00ff00));
+        assert_eq!(paint_color('b'), Some(0x0000ff));
+        assert_eq!(paint_color('w'), Some(0xffffff));
+        assert_eq!(paint_color('x'), None);
     }
 
     #[test_case]
