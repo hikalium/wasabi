@@ -67,6 +67,10 @@ fn efi_main(
     efi_system_table: &uefi::EfiSystemTable,
 ) {
     fs::init_root_files(image_handle, efi_system_table);
-    init::init_basic_runtime(image_handle, efi_system_table);
+    let memory_map = init::init_basic_runtime(image_handle, efi_system_table);
+    // The tests of the code for apps change the attributes of pages,
+    // which works only on the page table that the OS has made.
+    let _descriptor_tables = x86::init_exceptions();
+    init::init_paging(&memory_map);
     run_unit_tests()
 }
