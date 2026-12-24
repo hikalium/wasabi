@@ -13,6 +13,13 @@ version = "0.1.0"
 [[package]]
 name = "hello0"
 version = "0.1.0"
+dependencies = [
+ "noli",
+]
+
+[[package]]
+name = "noli"
+version = "0.1.0"
 
 [[package]]
 name = "paint"
