@@ -149,6 +149,7 @@ mod tests {
     use crate::elf::DT_RELASZ;
     use crate::elf::PT_DYNAMIC;
     use crate::elf::PT_LOAD;
+    use crate::fs::find_root_file;
     use alloc::vec::Vec;
 
     // Where the only segment of the file below asks to be put.
@@ -224,6 +225,14 @@ mod tests {
         let (start, end) = app.image_range();
         assert_eq!(start % PAGE_SIZE as u64, 0);
         assert!((start..end).contains(&app.entry()));
+        assert_eq!(unsafe { app.call() }, -42);
+    }
+    // scripts/launch_qemu.sh puts the apps under app/ in the root
+    // directory of the boot volume.
+    #[test_case]
+    fn retcode_app_returns_its_number() {
+        let file = find_root_file("retcode").expect("retcode is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
         assert_eq!(unsafe { app.call() }, -42);
     }
     #[test_case]
