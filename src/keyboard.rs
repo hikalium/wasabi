@@ -1,8 +1,9 @@
 extern crate alloc;
 
-use crate::cui::Console;
 use crate::executor::spawn_global;
 use crate::info;
+use crate::input::KeyInput;
+use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::result::Result;
 use crate::usb;
 use crate::usb::request_get_configuration;
@@ -207,7 +208,6 @@ impl UsbKeyboardDriverState {
 
         let buf = vec![0u8; 8];
         let mut buf = Box::into_pin(buf.into_boxed_slice());
-        let mut console = Console::default();
         let mut prev_pressed = BTreeSet::new();
         let mut prev_modifier = 0u8;
         loop {
@@ -237,9 +237,9 @@ impl UsbKeyboardDriverState {
                 let was = prev_modifier & bits != 0;
                 let is = modifier & bits != 0;
                 if is && !was {
-                    console.handle_key_down(e);
+                    GLOBAL_INPUT_MANAGER.push_key_input(KeyInput::Down(e));
                 } else if was && !is {
-                    console.handle_key_up(e);
+                    GLOBAL_INPUT_MANAGER.push_key_input(KeyInput::Up(e));
                 }
             }
             prev_modifier = modifier;
@@ -247,7 +247,7 @@ impl UsbKeyboardDriverState {
             for id in diff {
                 let e = KeyEvent::from_usb_key_id(*id);
                 if pressed.contains(id) {
-                    console.handle_key_down(e);
+                    GLOBAL_INPUT_MANAGER.push_key_input(KeyInput::Down(e));
                 }
             }
             prev_pressed = pressed;
