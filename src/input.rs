@@ -4,6 +4,7 @@ use core::time::Duration;
 
 use crate::executor::sleep;
 use crate::gui::GLOBAL_VRAM;
+use crate::keyboard::KeyEvent;
 use crate::mutex::Mutex;
 use crate::result::Result;
 use alloc::collections::VecDeque;
@@ -55,21 +56,39 @@ pub struct MouseEvent {
     pub position: PointerPosition,
 }
 
+// A key going down or coming back up, from any device that has keys:
+// a keyboard, or a terminal at the other end of a serial line or a
+// TCP connection. Terminals only send characters, so they only ever
+// report Down.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum KeyInput {
+    Down(KeyEvent),
+    Up(KeyEvent),
+}
+
 pub static GLOBAL_INPUT_MANAGER: InputManager = InputManager::new();
 
 pub struct InputManager {
+    key_inputs: Mutex<VecDeque<KeyInput>>,
     mouse_events: Mutex<VecDeque<MouseEvent>>,
     current_mouse_state: Mutex<MouseEvent>,
 }
 impl InputManager {
     const fn new() -> Self {
         Self {
+            key_inputs: Mutex::new(VecDeque::new()),
             mouse_events: Mutex::new(VecDeque::new()),
             current_mouse_state: Mutex::new(MouseEvent {
                 button: MouseButtonState::from_lrc(false, false, false),
                 position: PointerPosition::from_xy(0, 0),
             }),
         }
+    }
+    pub fn push_key_input(&self, k: KeyInput) {
+        self.key_inputs.lock().push_back(k)
+    }
+    pub fn pop_key_input(&self) -> Option<KeyInput> {
+        self.key_inputs.lock().pop_front()
     }
     pub fn push_mouse_event(&self, e: MouseEvent) {
         self.mouse_events.lock().push_back(e)
@@ -99,5 +118,28 @@ pub async fn input_task() -> Result<()> {
             }
         }
         sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_case]
+    fn key_inputs_come_out_in_the_order_they_went_in() {
+        let m = InputManager::new();
+        assert_eq!(m.pop_key_input(), None);
+        let typed = [
+            KeyInput::Down(KeyEvent::ShiftLeft),
+            KeyInput::Down(KeyEvent::Char('A')),
+            KeyInput::Up(KeyEvent::ShiftLeft),
+        ];
+        for k in typed {
+            m.push_key_input(k);
+        }
+        for k in typed {
+            assert_eq!(m.pop_key_input(), Some(k));
+        }
+        assert_eq!(m.pop_key_input(), None);
     }
 }
