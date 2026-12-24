@@ -583,8 +583,13 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
             "" => Ok(()),
             // What is not a command of the OS may be the name of an
             // app in the boot volume.
+            // It runs in the foreground, so that the keys typed
+            // while it runs are left for the app to read.
             _ => match find_root_file(cmd) {
-                Some(file) => run_app(file.data()),
+                Some(file) => {
+                    run_in_foreground(async move { run_app(file.data()) });
+                    Ok(())
+                }
                 None => Err("Unknown command"),
             },
         }
