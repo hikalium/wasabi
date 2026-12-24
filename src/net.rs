@@ -6,11 +6,13 @@ use crate::eth::EthernetAddr;
 use crate::executor::sleep;
 use crate::hpet::global_timestamp;
 use crate::icmp;
+use crate::ip::parse_ipv4;
 use crate::ip::IpV4Addr;
 use crate::nic;
 use crate::nic::PingPending;
 use crate::result::Result;
 use crate::slice::Sliceable;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -155,5 +157,65 @@ pub async fn getaddrinfo(
             return Err("timeout waiting for the DNS reply");
         }
         sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// What lookup_host() answers about a name in the domain "invalid".
+const NO_SUCH_HOST: &str = "No such host: the name ends with .invalid";
+
+/// Whether `name` is "invalid" or ends with ".invalid": RFC 6761
+/// (6.4) keeps these names as ones that never exist. Capital letters,
+/// and a dot at the end, do not make it another name.
+fn is_invalid_name(name: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let last = name.rsplit('.').next().unwrap_or(name);
+    last.eq_ignore_ascii_case("invalid")
+}
+
+/// Find the IPv4 addresses of `host`, which is either an address such
+/// as "10.0.2.15" or a name to ask the default DNS server about. This
+/// is what a program does with the host part of a URL before it
+/// connects. The result has one address or more.
+pub async fn lookup_host(host: &str) -> Result<Vec<IpV4Addr>> {
+    if let Ok(addr) = parse_ipv4(host) {
+        return Ok(vec![addr]);
+    }
+    // RFC 6761 (6.4) tells a resolver to answer at once that such a
+    // name does not exist, without asking a DNS server.
+    if is_invalid_name(host) {
+        return Err(NO_SUCH_HOST);
+    }
+    getaddrinfo(host, default_dns_server()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::block_on_with_tasks;
+
+    #[test_case]
+    fn lookup_host_takes_an_address_as_it_is() {
+        // No DNS server is asked, so this works without a network.
+        let addrs = block_on_with_tasks(lookup_host("10.0.2.100"));
+        assert_eq!(addrs, Ok(vec![IpV4Addr::new([10, 0, 2, 100])]));
+        // What is not an address is taken as a name. There is no NIC
+        // in the unit tests to ask about it.
+        assert!(block_on_with_tasks(lookup_host("10.0.2")).is_err());
+        assert!(block_on_with_tasks(lookup_host("example.com")).is_err());
+    }
+    #[test_case]
+    fn lookup_host_does_not_ask_about_a_name_that_ends_with_invalid() {
+        for name in ["invalid", "wasabi.invalid", "Wasabi.INVALID."] {
+            assert!(is_invalid_name(name), "{name}");
+            let addrs = block_on_with_tasks(lookup_host(name));
+            assert_eq!(addrs, Err(NO_SUCH_HOST), "{name}");
+        }
+        // These go to the DNS server, so the error is another one:
+        // there is no NIC to ask through.
+        for name in ["invalid.example", "notinvalid", "wasabi.invalid.com"] {
+            assert!(!is_invalid_name(name), "{name}");
+            let addrs = block_on_with_tasks(lookup_host(name));
+            assert!(addrs.is_err_and(|e| e != NO_SUCH_HOST), "{name}");
+        }
     }
 }
