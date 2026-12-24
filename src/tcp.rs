@@ -164,6 +164,9 @@ struct TcpSocketInner {
     my_next_seq: u32,
     last_seq_to_ack: u32,
     rx_data: VecDeque<u8>,
+    // Whether the peer has ended the connection with a RST. Stays
+    // until the next connection starts, as `rx_data` does.
+    reset_by_peer: bool,
     // `send_buffer[0..unacked_len]` are bytes that have been transmitted
     // and are waiting for an ACK; `send_buffer[unacked_len..]` are queued
     // for first transmission. ACKs drain bytes from the front.
@@ -235,6 +238,7 @@ impl TcpSocket {
                 my_next_seq: 1234,
                 last_seq_to_ack: 0,
                 rx_data: VecDeque::new(),
+                reset_by_peer: false,
                 send_buffer: VecDeque::new(),
                 unacked_len: 0,
                 last_tx_at: None,
@@ -283,6 +287,18 @@ impl TcpSocket {
             inner.send_buffer.extend(data.iter().copied());
         }
     }
+    /// How many bytes are waiting to be sent or to be acknowledged by
+    /// the peer. A sender that must not lose its bytes waits until
+    /// this is 0.
+    pub fn tx_pending(&self) -> usize {
+        self.inner.lock().send_buffer.len()
+    }
+    /// Whether the peer has ended the connection with a RST instead
+    /// of closing it. RFC 9293 (3.5.3) tells a TCP to advise its user
+    /// of that: the data that has arrived may not be all of it.
+    pub fn was_reset_by_peer(&self) -> bool {
+        self.inner.lock().reset_by_peer
+    }
     /// Start an active open: remember the peer, move to SynSent and
     /// return the SYN frame to transmit. Like `handle_rx` and `poll_tx`,
     /// this doesn't send anything itself; the caller transmits the
@@ -303,6 +319,7 @@ impl TcpSocket {
             return Err("TcpSocket::connect: socket is not Closed");
         }
         inner.rx_data.clear();
+        inner.reset_by_peer = false;
         inner.peer_mac = peer_mac;
         inner.peer_ip = peer_ip;
         inner.peer_port = peer_port;
@@ -380,6 +397,10 @@ impl TcpSocket {
         // crash or middlebox reset. A RST answering our SYN means the
         // peer refused the connection.
         if in_tcp.is_rst() {
+            // Only a connection that was Established is "reset": a
+            // RST for a SYN is a refusal, and after the FIN of the
+            // peer nothing more was going to arrive.
+            inner.reset_by_peer |= inner.state == TcpSocketState::Established;
             self.end_connection(&mut inner);
             return None;
         }
@@ -402,6 +423,7 @@ impl TcpSocket {
                 seq_to_ack = seq_to_ack.wrapping_add(1);
                 send_syn = true;
                 inner.rx_data.clear();
+                inner.reset_by_peer = false;
                 inner.peer_mac = in_tcp.ip.eth.src();
                 inner.peer_ip = in_tcp.ip.src();
                 inner.peer_port = in_tcp.src_port();
@@ -946,6 +968,8 @@ mod tests {
         assert!(sock
             .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(100))
             .is_none());
+        // The bytes have been sent, but they are pending until the ACK.
+        assert_eq!(sock.tx_pending(), 5);
         // ACK arrives covering the 5 bytes.
         let ack = build_client_segment(
             PEER_MAC,
@@ -961,6 +985,7 @@ mod tests {
             &[],
         );
         sock.handle_rx(&ack, OUR_MAC, OUR_IP, Duration::from_millis(700));
+        assert_eq!(sock.tx_pending(), 0);
         // Past RTO but still within the keepalive window, with nothing
         // unacked: no segment to send.
         assert!(sock
@@ -1335,6 +1360,39 @@ mod tests {
         rst[flags_off] = (1 << 2) | (1 << 4); // RST+ACK: connection refused
         sock.handle_rx(&rst, OUR_MAC, OUR_IP, Duration::ZERO);
         assert_eq!(sock.state(), TcpSocketState::Closed);
+        // There was no connection yet for the peer to reset.
+        assert!(!sock.was_reset_by_peer());
+    }
+
+    #[test_case]
+    fn a_reset_by_the_peer_is_remembered_until_the_next_connection() {
+        let (sock, syn) = connect_client();
+        let our_seq = syn.seq_num().wrapping_add(1);
+        let synack = from_server(9000, our_seq, true, false, &[]);
+        sock.handle_rx(&synack, OUR_MAC, OUR_IP, Duration::ZERO);
+        let data = from_server(9001, our_seq, false, false, b"hel");
+        sock.handle_rx(&data, OUR_MAC, OUR_IP, Duration::ZERO);
+        assert_eq!(sock.state(), TcpSocketState::Established);
+        assert!(!sock.was_reset_by_peer());
+        // The peer gives up in the middle of its data.
+        let mut rst = from_server(9004, our_seq, false, false, &[]);
+        let flags_off = size_of::<IpV4Packet>() + 13;
+        rst[flags_off] = (1 << 2) | (1 << 4); // RST+ACK
+        sock.handle_rx(&rst, OUR_MAC, OUR_IP, Duration::ZERO);
+        assert_eq!(sock.state(), TcpSocketState::Closed);
+        assert!(sock.was_reset_by_peer());
+        // The next connection starts with nothing left of this one.
+        let again = sock.connect(
+            OUR_MAC,
+            OUR_IP,
+            PEER_MAC,
+            PEER_IP,
+            SERVER_PORT,
+            Duration::ZERO,
+        );
+        assert!(again.is_ok());
+        assert!(!sock.was_reset_by_peer());
+        assert!(sock.pop_rx_byte().is_none());
     }
 
     #[test_case]
