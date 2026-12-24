@@ -67,6 +67,7 @@ pub const PAGE_SIZE: usize = 4096;
 const ATTR_MASK: u64 = 0xFFF;
 const ATTR_PRESENT: u64 = 1 << 0;
 const ATTR_WRITABLE: u64 = 1 << 1;
+const ATTR_USER: u64 = 1 << 2;
 const ATTR_WRITE_THROUGH: u64 = 1 << 3;
 const ATTR_CACHE_DISABLE: u64 = 1 << 4;
 
@@ -127,6 +128,7 @@ fn correctly_round_up_to_page_size_multiple() {
 pub enum PageAttr {
     NotPresent = 0,
     ReadWriteKernel = ATTR_PRESENT | ATTR_WRITABLE,
+    ReadWriteUser = ATTR_PRESENT | ATTR_WRITABLE | ATTR_USER,
     ReadWriteIo =
         ATTR_PRESENT | ATTR_WRITABLE | ATTR_WRITE_THROUGH | ATTR_CACHE_DISABLE,
 }
@@ -196,8 +198,12 @@ impl<const LEVEL: usize, NEXT> Entry<LEVEL, NEXT> {
         } else {
             let next: Box<NEXT> =
                 Box::new(unsafe { MaybeUninit::zeroed().assume_init() });
+            // Code in ring 3 can use a page only if every entry on
+            // the way to it has the user bit. Entries that point to
+            // the next table allow it, so that the entry of each page
+            // alone decides.
             self.value =
-                Box::into_raw(next) as u64 | PageAttr::ReadWriteKernel as u64;
+                Box::into_raw(next) as u64 | PageAttr::ReadWriteUser as u64;
             Ok(self)
         }
     }
@@ -245,6 +251,11 @@ impl<const LEVEL: usize, NEXT: core::fmt::Debug> Table<LEVEL, NEXT> {
     fn calc_index(&self, addr: u64) -> usize {
         ((addr >> Self::index_shift()) & 0b1_1111_1111) as usize
     }
+    /// The entry for `addr`, if code in ring 3 may go through it.
+    fn user_entry(&self, addr: u64) -> Option<&Entry<LEVEL, NEXT>> {
+        let e = &self.entry[self.calc_index(addr)];
+        (e.is_present() && e.is_user()).then_some(e)
+    }
 }
 impl<const LEVEL: usize, NEXT: fmt::Debug> fmt::Debug for Table<LEVEL, NEXT> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -260,6 +271,17 @@ pub type PML4 = Table<4, PDPT>;
 impl PML4 {
     pub fn new() -> Box<Self> {
         Box::new(Self::default())
+    }
+    /// True when code in ring 3 may use the page that has `addr`.
+    pub fn is_user_page(&self, addr: u64) -> bool {
+        let walk = || {
+            let pdpt = self.user_entry(addr)?.table().ok()?;
+            let pd = pdpt.user_entry(addr)?.table().ok()?;
+            let pt = pd.user_entry(addr)?.table().ok()?;
+            pt.user_entry(addr)
+        };
+        // The tables translate the lower 48 bits only.
+        addr < (1 << 47) && walk().is_some()
     }
     fn default() -> Self {
         // This is safe since entries filled with 0 is valid.
@@ -1053,6 +1075,36 @@ where
     let mut table = take_current_page_table();
     callback(&mut table);
     put_current_page_table(table)
+}
+
+/// Changes the attribute of the pages in `start..end`, which are
+/// mapped to the same physical addresses.
+pub fn set_page_attr(start: u64, end: u64, attr: PageAttr) {
+    unsafe {
+        with_current_page_table(|pt| {
+            pt.create_mapping(start, end, start, attr)
+                .expect("Failed to create mapping")
+        })
+    }
+}
+
+/// True when code in ring 3 may use every byte of the `len` bytes
+/// from `start`.
+pub fn is_user_range(start: u64, len: u64) -> bool {
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    // SAFETY: The table is only read here, and nothing changes it
+    // while this function runs.
+    let table = unsafe { &*read_cr3() };
+    let mut page = start & !(PAGE_SIZE as u64 - 1);
+    while page < end {
+        if !table.is_user_page(page) {
+            return false;
+        }
+        page += PAGE_SIZE as u64;
+    }
+    true
 }
 
 pub fn disable_cache<T: Sized>(io_box: &IoBox<T>) {
