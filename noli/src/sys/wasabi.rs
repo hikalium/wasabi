@@ -1,4 +1,5 @@
 //! The system calls on WasabiOS.
+use crate::allocator::WaterMarkAllocator;
 use crate::sys::api::MouseEvent;
 use crate::sys::api::SystemApi;
 use core::arch::asm;
@@ -49,6 +50,13 @@ impl SystemApi for Api {
         (syscall(5, [ptr, 0, 0, 0, 0]) == 0).then_some(event)
     }
 }
+
+// The memory that an app can allocate while it runs. It is a part of
+// the app that the file only gives the size of, so it does not make
+// the file larger: the OS fills it with zeros when it loads the app.
+const HEAP_SIZE: usize = 16 * 1024 * 1024;
+#[global_allocator]
+static ALLOCATOR: WaterMarkAllocator<HEAP_SIZE> = WaterMarkAllocator::new();
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
