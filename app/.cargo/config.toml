@@ -1,0 +1,6 @@
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+# An app starts from the function named `entry`.
+rustflags = ["-C", "link-arg=--entry=entry"]
