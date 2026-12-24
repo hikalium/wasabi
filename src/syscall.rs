@@ -1,24 +1,53 @@
 use crate::error;
+use crate::print;
+use crate::result::Result;
+use crate::x86::is_user_range;
 use crate::x86::leave_user_mode;
 use crate::x86::AppExit;
+use core::slice;
+use core::str;
 
 // An app puts one of these numbers into RDX and runs SYSCALL. The
 // arguments are in RSI, RDI, R8, R9 and R10, and the result comes
 // back in RAX.
 pub const SYSCALL_EXIT: u64 = 0;
+pub const SYSCALL_PRINT: u64 = 1;
+
+// What a system call returns when it fails. No system call returns
+// this on success.
+const FAILED: u64 = u64::MAX;
+
+/// The `len` bytes at `ptr` in the memory of the app. An app can pass
+/// any number as a pointer, so this refuses a range that the app
+/// itself could not use: otherwise the app could make the OS read
+/// the memory of the OS on its behalf.
+fn user_slice<'a>(ptr: u64, len: u64) -> Result<&'a [u8]> {
+    if !is_user_range(ptr, len) {
+        return Err("Not in the memory of the app");
+    }
+    Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len as usize) })
+}
 
 fn sys_exit(args: &[u64; 5]) -> ! {
     leave_user_mode(AppExit::Exited(args[0] as i64))
 }
 
+/// Prints the string of args[1] bytes at args[0].
+fn sys_print(args: &[u64; 5]) -> Result<u64> {
+    let s = user_slice(args[0], args[1])?;
+    let s = str::from_utf8(s).or(Err("Not a string in UTF-8"))?;
+    print!("{s}");
+    Ok(0)
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
-    match op {
+    let result = match op {
         SYSCALL_EXIT => sys_exit(args),
-        op => {
-            error!("syscall: unknown number {op}");
-            // No system call returns this on success, so an app that
-            // checks the result notices.
-            u64::MAX
-        }
-    }
+        SYSCALL_PRINT => sys_print(args),
+        _ => Err("No such system call"),
+    };
+    result.unwrap_or_else(|e| {
+        error!("syscall {op}: {e}");
+        FAILED
+    })
 }
