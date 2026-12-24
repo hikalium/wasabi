@@ -12,8 +12,11 @@ use crate::nic;
 use crate::nic::PingPending;
 use crate::result::Result;
 use crate::slice::Sliceable;
+use crate::tcp::TcpSocketState;
+use crate::tcp::TCP_CLIENT_SOCKET;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::iter::from_fn;
 use core::time::Duration;
 
 /// ICMP echo payload length (bytes) used by [`ping_once_result`].
@@ -186,10 +189,128 @@ pub async fn lookup_host(host: &str) -> Result<Vec<IpV4Addr>> {
     getaddrinfo(host, default_dns_server()).await
 }
 
+// How long tcp_connect(), tcp_write() and tcp_read() wait for the peer
+// before they give up.
+const TCP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Open a TCP connection from the client socket to `port` of `addr`,
+/// and return once it is established. The socket carries one
+/// connection at a time, so this fails while another one is open.
+pub async fn tcp_connect(addr: IpV4Addr, port: u16) -> Result<()> {
+    let sock = &TCP_CLIENT_SOCKET;
+    let our_mac = nic::our_mac().ok_or("NCM not ready (no MAC)")?;
+    if !nic::has_ip() {
+        return Err("no IP yet (waiting for DHCP)");
+    }
+    let peer_mac = next_hop_mac(our_mac, addr).await?;
+    let syn = sock.connect(
+        our_mac,
+        nic::our_ip(),
+        peer_mac,
+        addr,
+        port,
+        global_timestamp(),
+    )?;
+    nic::enqueue_tx_frame(syn);
+    let deadline = global_timestamp() + TCP_TIMEOUT;
+    while sock.state() == TcpSocketState::SynSent {
+        if global_timestamp() >= deadline {
+            sock.abort();
+            return Err("TCP: timeout while connecting");
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    if sock.state() != TcpSocketState::Established {
+        return Err("TCP: the peer refused the connection");
+    }
+    Ok(())
+}
+
+// What tcp_write() and tcp_read() answer when the peer has ended the
+// connection with a RST: RFC 9293 (3.10.7.4) tells a TCP to answer
+// the senders and the receivers that wait with "reset".
+const RESET_BY_PEER: &str = "TCP: the peer reset the connection";
+
+/// Send `data` over the connection of the client socket. Returns its
+/// length once the peer has acknowledged every byte, or has closed
+/// the connection. Until then the bytes are in the socket, and
+/// would be lost if the caller gave up the connection right away.
+/// Fails when the peer has reset the connection.
+pub async fn tcp_write(data: &[u8]) -> Result<usize> {
+    let sock = &TCP_CLIENT_SOCKET;
+    if sock.was_reset_by_peer() {
+        return Err(RESET_BY_PEER);
+    }
+    if sock.state() != TcpSocketState::Established {
+        return Err("TCP: not connected");
+    }
+    sock.push_tx_bytes(data);
+    let deadline = global_timestamp() + TCP_TIMEOUT;
+    while sock.state() == TcpSocketState::Established && sock.tx_pending() > 0 {
+        if global_timestamp() >= deadline {
+            sock.abort();
+            return Err("TCP: timeout while sending");
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    if sock.was_reset_by_peer() {
+        // The RST came while the bytes were waiting for their ACK.
+        return Err(RESET_BY_PEER);
+    }
+    Ok(data.len())
+}
+
+/// Move the bytes that have arrived on the connection of the client
+/// socket into `buf`, and return how many they are. Waits when there
+/// is none yet. Returns 0 when the peer has closed the connection
+/// and every byte has been taken, which is how the end of the data
+/// is told. Fails when the peer has reset the connection: the bytes
+/// that have arrived may not be all that the peer had to send.
+pub async fn tcp_read(buf: &mut [u8]) -> Result<usize> {
+    let sock = &TCP_CLIENT_SOCKET;
+    let deadline = global_timestamp() + TCP_TIMEOUT;
+    loop {
+        if sock.was_reset_by_peer() {
+            return Err(RESET_BY_PEER);
+        }
+        // Look at the state before taking the bytes: once the socket
+        // is Closed nothing more arrives, so the bytes taken after
+        // that are all the rest.
+        let ended = sock.state() == TcpSocketState::Closed;
+        let mut len = 0;
+        for (dst, byte) in buf.iter_mut().zip(from_fn(|| sock.pop_rx_byte())) {
+            *dst = byte;
+            len += 1;
+        }
+        if len > 0 || ended || buf.is_empty() {
+            return Ok(len);
+        }
+        if global_timestamp() >= deadline {
+            sock.abort();
+            return Err("TCP: timeout while waiting for data");
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Give up the connection of the client socket, if there is one, so
+/// that the next tcp_connect() can start.
+pub fn tcp_abort() {
+    let sock = &TCP_CLIENT_SOCKET;
+    // A socket that is Closed has no connection to give up: abort()
+    // would only make it skip a local port.
+    if sock.state() != TcpSocketState::Closed {
+        sock.abort();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::block_on_with_tasks;
+    use crate::tcp::TcpPacket;
+    use crate::tcp::TcpSocket;
+    use core::mem::size_of;
 
     #[test_case]
     fn lookup_host_takes_an_address_as_it_is() {
@@ -215,5 +336,75 @@ mod tests {
             let addrs = block_on_with_tasks(lookup_host(name));
             assert!(addrs.is_err_and(|e| e != NO_SUCH_HOST), "{name}");
         }
+    }
+    #[test_case]
+    fn tcp_functions_tell_that_there_is_no_connection() {
+        // There is no NIC in the unit tests to connect through.
+        let addr = IpV4Addr::new([10, 0, 2, 100]);
+        assert!(block_on_with_tasks(tcp_connect(addr, 80)).is_err());
+        assert!(block_on_with_tasks(tcp_write(b"hello")).is_err());
+        // Nothing has arrived and nothing will: this is the end of
+        // the data, not a reason to wait.
+        let mut buf = [0u8; 4];
+        assert_eq!(block_on_with_tasks(tcp_read(&mut buf)), Ok(0));
+        tcp_abort();
+        assert_eq!(TCP_CLIENT_SOCKET.state(), TcpSocketState::Closed);
+    }
+    #[test_case]
+    fn tcp_abort_without_a_connection_does_not_skip_a_local_port() {
+        const NOW: Duration = Duration::ZERO;
+        let client = &TCP_CLIENT_SOCKET;
+        let mac = EthernetAddr::zero();
+        let ip = IpV4Addr::new([127, 0, 0, 1]);
+        // The source port of a SYN is the local port of its connection.
+        let connect = || {
+            let syn = client.connect(mac, ip, mac, ip, 80, NOW).unwrap();
+            TcpPacket::copy_from_slice(&syn).unwrap().src_port()
+        };
+        tcp_abort();
+        let first = connect();
+        // Giving up the connection moves the socket to the next port.
+        // After that there is nothing to give up.
+        tcp_abort();
+        tcp_abort();
+        assert_eq!(connect(), first + 1);
+        tcp_abort();
+    }
+    #[test_case]
+    fn tcp_read_and_tcp_write_fail_when_the_peer_resets_the_connection() {
+        const PORT: u16 = 80;
+        const NOW: Duration = Duration::ZERO;
+        let client = &TCP_CLIENT_SOCKET;
+        let server = TcpSocket::new_server(PORT);
+        let mac = EthernetAddr::zero();
+        let ip = IpV4Addr::new([127, 0, 0, 1]);
+        // Pass the frames of the handshake between the two sockets.
+        tcp_abort();
+        let syn = client.connect(mac, ip, mac, ip, PORT, NOW).unwrap();
+        let syn_ack = server.handle_rx(&syn, mac, ip, NOW).unwrap();
+        let ack = client.handle_rx(&syn_ack, mac, ip, NOW).unwrap();
+        assert!(server.handle_rx(&ack, mac, ip, NOW).is_none());
+        // A part of the data of the server arrives.
+        server.push_tx_bytes(b"hel");
+        let data = server.poll_tx(mac, ip, NOW).unwrap();
+        client.handle_rx(&data, mac, ip, NOW);
+        // What comes next is not the rest but a RST: here, the same
+        // segment with the RST flag.
+        let mut tcp = TcpPacket::copy_from_slice(&data).unwrap();
+        tcp.set_rst();
+        let mut rst = data.clone();
+        rst[..size_of::<TcpPacket>()].copy_from_slice(tcp.as_slice());
+        client.handle_rx(&rst, mac, ip, NOW);
+        assert_eq!(client.state(), TcpSocketState::Closed);
+        let written = block_on_with_tasks(tcp_write(b"hello"));
+        assert_eq!(written, Err(RESET_BY_PEER));
+        // "hel" is not handed over as if it were all the data.
+        let mut buf = [0u8; 8];
+        let read = block_on_with_tasks(tcp_read(&mut buf));
+        assert_eq!(read, Err(RESET_BY_PEER));
+        // The next connection starts without the reset of this one.
+        let syn = client.connect(mac, ip, mac, ip, PORT, NOW);
+        assert!(syn.is_ok() && !client.was_reset_by_peer());
+        tcp_abort();
     }
 }
