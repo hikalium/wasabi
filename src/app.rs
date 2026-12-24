@@ -3,6 +3,7 @@ extern crate alloc;
 use crate::elf::Elf64Header;
 use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
+use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::result::Result;
 use crate::x86::enter_user_mode;
 use crate::x86::load_kernel_data_segments;
@@ -194,6 +195,7 @@ impl RunningApp {
         let top = kernel_stack.as_mut_ptr_range().end as u64;
         // SAFETY: `top` is the end of the memory of kernel_stack.
         let rsp = unsafe { new_context(top, start_current_app) };
+        GLOBAL_INPUT_MANAGER.clear_app_mouse_events();
         Ok(Self {
             entry,
             stack,
@@ -310,7 +312,6 @@ mod tests {
     use crate::executor::block_on;
     use crate::fs::find_root_file;
     use crate::input::KeyInput;
-    use crate::input::GLOBAL_INPUT_MANAGER;
     use crate::keyboard::KeyEvent;
     use crate::x86::is_user_range;
 
@@ -561,6 +562,14 @@ mod tests {
         };
         assert_eq!(exit, AppExit::Exited(0));
         assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
+    }
+    #[test_case]
+    fn paint_app_ends_when_q_is_typed() {
+        GLOBAL_INPUT_MANAGER
+            .push_key_input(KeyInput::Down(KeyEvent::Char('q')));
+        let file = find_root_file("paint").expect("paint is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
     }
     #[test_case]
     fn retcode_app_exits_with_its_number() {
