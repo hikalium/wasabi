@@ -6,6 +6,8 @@ use crate::error::Error;
 use crate::error::Result;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::max;
+use core::cmp::min;
 
 /// A picture of `width` x `height` pixels. A pixel is a color in
 /// 0xRRGGBB, as Api::draw_point takes it.
@@ -101,6 +103,40 @@ pub fn bitmap_draw_rect(
     Ok(())
 }
 
+/// Draws a line from (x0, y0) to (x1, y1), both ends included.
+pub fn bitmap_draw_line(
+    buf: &mut BitmapBuffer,
+    color: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+) -> Result<()> {
+    // The slope is kept as an integer: how many 1 / SLOPE_UNIT
+    // pixels y moves while x moves by one pixel.
+    const SLOPE_UNIT: i64 = 1 << 20;
+    check_area(buf, x0, y0, 1, 1)?;
+    check_area(buf, x1, y1, 1, 1)?;
+    if x1 < x0 {
+        return bitmap_draw_line(buf, color, x1, y1, x0, y0);
+    }
+    // A steep line has many pixels at the same x. So each x gets the
+    // pixels from the y where the line comes in to the y where it
+    // goes out.
+    let columns = x1 - x0 + 1;
+    let slope = (y1 - y0) * SLOPE_UNIT / columns;
+    for i in 0..columns {
+        let y_in = y0 + slope * i / SLOPE_UNIT;
+        let y_out = y0 + slope * (i + 1) / SLOPE_UNIT;
+        for y in min(y_in, y_out)..=max(y_in, y_out) {
+            bitmap_draw_point(buf, color, x0 + i, y)?;
+        }
+    }
+    // The divisions round toward 0, so the last column may stop one
+    // pixel short of the end.
+    bitmap_draw_point(buf, color, x1, y1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +220,59 @@ mod tests {
                 bitmap_draw_rect(&mut buf, 7, px, py, w, h),
                 Err(Error::GraphicsOutOfRange),
                 "({px}, {py}, {w}, {h})"
+            );
+        }
+        assert_eq!(to_text(&buf, 0), ["#####", "#####", "#####", "#####"]);
+    }
+    #[test]
+    fn draw_line_along_an_axis() {
+        let mut buf = BitmapBuffer::new(5, 4);
+        assert_eq!(bitmap_draw_line(&mut buf, 7, 1, 0, 3, 0), Ok(()));
+        assert_eq!(bitmap_draw_line(&mut buf, 7, 4, 3, 4, 1), Ok(()));
+        assert_eq!(bitmap_draw_line(&mut buf, 7, 0, 2, 0, 2), Ok(()));
+        assert_eq!(to_text(&buf, 7), [".###.", "....#", "#...#", "....#"]);
+    }
+    #[test]
+    fn draw_line_leaves_no_gap() {
+        // Gentle, steep and diagonal lines, down and up.
+        let cases = [
+            (
+                (0, 0, 5, 2),
+                ["####..", "...###", ".....#", "......", "......"],
+            ),
+            (
+                (0, 0, 1, 4),
+                ["#.....", "#.....", "##....", ".#....", ".#...."],
+            ),
+            (
+                (0, 4, 4, 0),
+                ["....#.", "...##.", "..##..", ".##...", "##...."],
+            ),
+            (
+                (1, 0, 3, 4),
+                [".#....", ".##...", "..##..", "...#..", "...#.."],
+            ),
+        ];
+        for ((x0, y0, x1, y1), expected) in cases {
+            let mut buf = BitmapBuffer::new(6, 5);
+            assert_eq!(bitmap_draw_line(&mut buf, 7, x0, y0, x1, y1), Ok(()));
+            assert_eq!(to_text(&buf, 7), expected, "({x0}, {y0})-({x1}, {y1})");
+            // The same pixels from the other end.
+            let mut buf = BitmapBuffer::new(6, 5);
+            assert_eq!(bitmap_draw_line(&mut buf, 7, x1, y1, x0, y0), Ok(()));
+            assert_eq!(to_text(&buf, 7), expected, "({x1}, {y1})-({x0}, {y0})");
+        }
+    }
+    #[test]
+    fn draw_line_fails_when_an_end_is_out_of_the_bitmap() {
+        let mut buf = BitmapBuffer::new(5, 4);
+        for (x0, y0, x1, y1) in
+            [(-1, 0, 2, 2), (0, 0, 5, 2), (0, 0, 2, 4), (2, -1, 2, 2)]
+        {
+            assert_eq!(
+                bitmap_draw_line(&mut buf, 7, x0, y0, x1, y1),
+                Err(Error::GraphicsOutOfRange),
+                "({x0}, {y0})-({x1}, {y1})"
             );
         }
         assert_eq!(to_text(&buf, 0), ["#####", "#####", "#####", "#####"]);
