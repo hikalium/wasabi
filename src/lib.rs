@@ -1,4 +1,5 @@
 #![no_std]
+#![feature(asm_const)]
 #![feature(offset_of)]
 #![feature(custom_test_frameworks)]
 #![feature(sync_unsafe_cell)]
