@@ -377,6 +377,14 @@ mod tests {
         assert_eq!(GLOBAL_INPUT_MANAGER.pop_key_input(), None);
     }
     #[test_case]
+    fn paint_app_ends_when_q_is_typed() {
+        GLOBAL_INPUT_MANAGER
+            .push_key_input(KeyInput::Down(KeyEvent::Char('q')));
+        let file = find_root_file("paint").expect("paint is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+    }
+    #[test_case]
     fn retcode_app_exits_with_its_number() {
         let file = find_root_file("retcode").expect("retcode is there");
         let app = LoadedApp::load(file.data()).expect("load failed");

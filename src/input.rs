@@ -10,7 +10,7 @@ use crate::result::Result;
 use alloc::collections::VecDeque;
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct MouseButtonState(u64);
 pub const MOUSE_BUTTON_L: u64 = 1 << 0;
 pub const MOUSE_BUTTON_C: u64 = 1 << 1;
@@ -38,7 +38,7 @@ impl MouseButtonState {
 // Moving right or down increases the value on each axis.
 // Unit: px
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct PointerPosition {
     pub x: i64,
     pub y: i64,
@@ -50,7 +50,7 @@ impl PointerPosition {
 }
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct MouseEvent {
     pub button: MouseButtonState,
     pub position: PointerPosition,
@@ -99,6 +99,9 @@ impl InputManager {
     pub fn current_mouse_state(&self) -> MouseEvent {
         *self.current_mouse_state.lock()
     }
+    pub fn set_current_mouse_state(&self, e: MouseEvent) {
+        *self.current_mouse_state.lock() = e
+    }
 }
 
 pub async fn input_task() -> Result<()> {
@@ -106,7 +109,7 @@ pub async fn input_task() -> Result<()> {
     let mut cursor_pos = None;
     loop {
         while let Some(e) = GLOBAL_INPUT_MANAGER.pop_mouse_event() {
-            *GLOBAL_INPUT_MANAGER.current_mouse_state.lock() = e;
+            GLOBAL_INPUT_MANAGER.set_current_mouse_state(e);
             cursor_pos = Some((e.position.x, e.position.y));
         }
         // Draw the cursor when the mouse has moved, and also when
