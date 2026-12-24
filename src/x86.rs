@@ -18,6 +18,7 @@ use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::pin::Pin;
+use core::ptr::addr_of;
 use core::ptr::read_volatile;
 use core::ptr::write_volatile;
 
@@ -579,6 +580,9 @@ inthandler_common:
     and rsp, -16
     // 2nd parameter: Int#
     mov rsi, rcx
+    // The code that was stopped may be an app, which can leave DF
+    // set. The compiler expects that it is clear in a function.
+    cld
 
     call inthandler
 
@@ -677,6 +681,12 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
         _ => {
             error!("Not handled");
         }
+    }
+    if info.ctx.cs & 3 == 3 {
+        // The lowest two bits of CS are the privilege level of the
+        // code that was running. Ring 3 means that an app caused
+        // this, so stop the app and let the OS go on.
+        leave_user_mode(AppExit::Exception(index));
     }
     panic!("fatal exception");
 }
@@ -1032,6 +1042,120 @@ impl TaskStateSegment64Descriptor {
     }
 }
 const _: () = assert!(size_of::<TaskStateSegment64Descriptor>() == 16);
+
+/// Why an app stopped running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppExit {
+    /// The CPU raised the exception with this number in the app.
+    Exception(usize),
+}
+static APP_EXIT: Mutex<Option<AppExit>> = Mutex::new(None);
+// RSP of the OS while an app runs. 0 means that no app is running.
+static mut OS_RSP: u64 = 0;
+
+global_asm!(
+    r#"
+// fn asm_enter_user_mode(entry: u64, stack: u64)
+// Starts to run the code at `entry` in ring 3 with RSP = `stack`.
+// Returns when asm_leave_user_mode is run.
+.global asm_enter_user_mode
+asm_enter_user_mode:
+    // Keep what the caller expects to be kept, since the app is free
+    // to change every register.
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    pushfq
+    mov [rip + {os_rsp}], rsp
+    mov ax, {user_ds}
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    // IRETQ takes RIP, CS, RFLAGS, RSP and SS from the stack. Put there
+    // the values for the app, as if an interrupt had stopped it.
+    push {user_ds}   // SS
+    push rsi         // RSP
+    push 0x202       // RFLAGS: interrupts are enabled
+    push {user_cs}   // CS
+    push rdi         // RIP
+    // Do not show the app what the OS had in the registers.
+    xor eax, eax
+    xor ecx, ecx
+    xor edx, edx
+    xor ebx, ebx
+    xor ebp, ebp
+    xor esi, esi
+    xor edi, edi
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
+// Goes back to the OS: asm_enter_user_mode returns to its caller.
+// Jump here in ring 0. The stack at that time is thrown away.
+.global asm_leave_user_mode
+asm_leave_user_mode:
+    mov rsp, [rip + {os_rsp}]
+    mov qword ptr [rip + {os_rsp}], 0
+    mov ax, {kernel_ds}
+    mov ss, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    popfq
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+"#,
+    os_rsp = sym OS_RSP,
+    user_cs = const USER64_CS,
+    user_ds = const USER_DS,
+    kernel_ds = const KERNEL_DS,
+);
+extern "sysv64" {
+    fn asm_enter_user_mode(entry: u64, stack: u64);
+    fn asm_leave_user_mode() -> !;
+}
+
+/// Runs the code at `entry` in ring 3 on the stack whose top is
+/// `stack_top`, and returns why it stopped. Both must be in pages
+/// that allow user access.
+///
+/// # Safety
+/// The code at `entry` runs with the lowest privilege, but it still
+/// can do anything that the page table and the system calls allow.
+pub unsafe fn run_in_user_mode(entry: u64, stack_top: u64) -> Result<AppExit> {
+    if unsafe { addr_of!(OS_RSP).read() } != 0 {
+        return Err("Another app is running");
+    }
+    // A function expects that RSP + 8 is a multiple of 16 when it
+    // starts, since a call has pushed the address to return to.
+    let stack = (stack_top & !0xf) - 8;
+    unsafe { asm_enter_user_mode(entry, stack) }
+    APP_EXIT.lock().take().ok_or("App stopped with no reason")
+}
+
+/// Stops the app that is running, and makes run_in_user_mode return
+/// `reason`. Call this in ring 0 while the app is stopped at an
+/// exception.
+fn leave_user_mode(reason: AppExit) -> ! {
+    *APP_EXIT.lock() = Some(reason);
+    unsafe { asm_leave_user_mode() }
+}
 
 pub fn trigger_debug_interrupt() {
     unsafe { asm!("int3") }
