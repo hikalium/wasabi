@@ -1,5 +1,9 @@
 use crate::app::exit_current_app;
+use crate::app::yield_to_os;
 use crate::error;
+use crate::input::KeyInput;
+use crate::input::GLOBAL_INPUT_MANAGER;
+use crate::keyboard::KeyEvent;
 use crate::print;
 use crate::result::Result;
 use crate::x86::is_user_range;
@@ -12,6 +16,7 @@ use core::str;
 // back in RAX.
 pub const SYSCALL_EXIT: u64 = 0;
 pub const SYSCALL_PRINT: u64 = 1;
+pub const SYSCALL_READ_KEY: u64 = 4;
 
 // What a system call returns when it fails. No system call returns
 // this on success.
@@ -45,10 +50,28 @@ fn sys_print(args: &[u64; 5]) -> Result<u64> {
     Ok(0)
 }
 
+/// Returns a character that was typed, or 0 when there is none yet.
+/// An app that waits for a key calls this again and again, so the
+/// app gives the CPU to the OS here: the tasks of the OS, which read
+/// the keyboard, do not run while the app does, and no key would
+/// ever arrive.
+fn sys_read_key(_args: &[u64; 5]) -> Result<u64> {
+    yield_to_os();
+    while let Some(k) = GLOBAL_INPUT_MANAGER.pop_key_input() {
+        match k {
+            KeyInput::Down(KeyEvent::Char(c)) => return Ok(c as u64),
+            KeyInput::Down(KeyEvent::Enter) => return Ok('\n' as u64),
+            _ => {}
+        }
+    }
+    Ok(0)
+}
+
 pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
     let result = match op {
         SYSCALL_EXIT => sys_exit(args),
         SYSCALL_PRINT => sys_print(args),
+        SYSCALL_READ_KEY => sys_read_key(args),
         _ => Err("No such system call"),
     };
     result.unwrap_or_else(|e| {
