@@ -260,9 +260,8 @@ mod tests {
         assert_eq!(run(&code), AppExit::Exception(14));
         assert_eq!(unsafe { os_data.read_volatile() }, 42);
 
-        // ud2: not an instruction. An app has no way to return yet,
-        // so every app ends with an exception. The OS is still fine
-        // after the two above.
+        // ud2: not an instruction. The OS is still fine after the
+        // two above.
         assert_eq!(run(&[0x0f, 0x0b]), AppExit::Exception(6));
     }
     // scripts/launch_qemu.sh puts the apps under app/ in the root
@@ -273,6 +272,44 @@ mod tests {
         let app = LoadedApp::load(file.data()).expect("load failed");
         // A page fault: the frame buffer is not a page for ring 3.
         assert_eq!(app.run(), Ok(AppExit::Exception(14)));
+    }
+    #[test_case]
+    fn app_ends_itself_with_the_exit_system_call() {
+        // mov edx, 0 (exit); mov rsi, -42; syscall
+        #[rustfmt::skip]
+        let code = [
+            0xba, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0xc7, 0xc6, 0xd6, 0xff, 0xff, 0xff,
+            0x0f, 0x05,
+        ];
+        assert_eq!(run(&code), AppExit::Exited(-42));
+    }
+    #[test_case]
+    fn system_call_returns_to_the_app_and_keeps_its_registers() {
+        // mov edx, 0xffff (no such system call); syscall
+        // cmp rax, -1; jne fail; cmp rdx, 0xffff; jne fail
+        // mov edx, 0 (exit); mov esi, 7; syscall
+        // fail: ud2
+        #[rustfmt::skip]
+        let code = [
+            0xba, 0xff, 0xff, 0x00, 0x00,
+            0x0f, 0x05,
+            0x48, 0x83, 0xf8, 0xff,
+            0x75, 0x16,
+            0x48, 0x81, 0xfa, 0xff, 0xff, 0x00, 0x00,
+            0x75, 0x0d,
+            0xba, 0x00, 0x00, 0x00, 0x00,
+            0xbe, 0x07, 0x00, 0x00, 0x00,
+            0x0f, 0x05,
+            0x0f, 0x0b,
+        ];
+        assert_eq!(run(&code), AppExit::Exited(7));
+    }
+    #[test_case]
+    fn retcode_app_exits_with_its_number() {
+        let file = find_root_file("retcode").expect("retcode is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        assert_eq!(app.run(), Ok(AppExit::Exited(-42)));
     }
     #[test_case]
     fn addresses_in_the_file_are_relocated() {

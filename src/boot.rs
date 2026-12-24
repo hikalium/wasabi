@@ -29,6 +29,7 @@ use crate::uefi::EfiHandle;
 use crate::uefi::EfiSystemTable;
 use crate::warn;
 use crate::x86::init_exceptions;
+use crate::x86::init_syscall;
 use crate::x86::GdtWrapper;
 use crate::x86::Idt;
 use core::time::Duration;
@@ -76,6 +77,7 @@ pub fn setup_system(
     info!("Hello, Non-UEFI world!");
     init_allocator(&memory_map);
     let descriptor_tables = init_exceptions();
+    init_syscall();
     init_paging(&memory_map);
     init_hpet(acpi);
     init_pci(acpi);
