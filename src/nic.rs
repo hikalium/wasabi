@@ -1,7 +1,6 @@
 extern crate alloc;
 
 use crate::arp::ArpPacket;
-use crate::cui::Console;
 use crate::dhcp::DhcpPacket;
 use crate::dhcp::DHCP_OPT_DNS;
 use crate::dhcp::DHCP_OPT_MESSAGE_TYPE;
@@ -20,6 +19,8 @@ use crate::executor::yield_execution;
 use crate::icmp;
 use crate::icmp::IcmpPacket;
 use crate::info;
+use crate::input::KeyInput;
+use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::ip::IpV4Addr;
 use crate::ip::IpV4Packet;
 use crate::ip::IpV4Protocol;
@@ -741,10 +742,10 @@ impl UsbNcmDriver {
             sleep(Duration::from_millis(20)).await;
         }
     }
-    /// Drive a Console from bytes the TCP peer types. The Console's
-    /// `print!` calls are picked up by the TcpMirror tee in print.rs,
-    /// so output reaches the remote without any explicit forwarding
-    /// here.
+    /// Turn the bytes the TCP peer types into key inputs. What the
+    /// Console prints in answer is picked up by the TcpMirror tee in
+    /// print.rs, so output reaches the remote without any explicit
+    /// forwarding here.
     async fn drive_remote_console() -> Result<()> {
         // Three-state ANSI escape decoder for the cursor keys: a
         // terminal emits `ESC [ A` for Up, `ESC [ B` for Down, etc.
@@ -769,7 +770,6 @@ impl UsbNcmDriver {
             }
         }
 
-        let mut console = Console::default();
         let mut ansi = Ansi::Normal;
         loop {
             let b = match TCP_SOCKET.pop_rx_byte() {
@@ -785,7 +785,8 @@ impl UsbNcmDriver {
                         Ansi::SeenEsc
                     } else {
                         if let Some(e) = plain_byte_event(b) {
-                            console.handle_key_down(e);
+                            GLOBAL_INPUT_MANAGER
+                                .push_key_input(KeyInput::Down(e));
                         }
                         Ansi::Normal
                     }
@@ -798,7 +799,8 @@ impl UsbNcmDriver {
                         // byte as if it had arrived in Normal state
                         // so we don't eat the user's next keystroke.
                         if let Some(e) = plain_byte_event(b) {
-                            console.handle_key_down(e);
+                            GLOBAL_INPUT_MANAGER
+                                .push_key_input(KeyInput::Down(e));
                         }
                         Ansi::Normal
                     }
@@ -812,7 +814,7 @@ impl UsbNcmDriver {
                         _ => None,
                     };
                     if let Some(e) = ev {
-                        console.handle_key_down(e);
+                        GLOBAL_INPUT_MANAGER.push_key_input(KeyInput::Down(e));
                     }
                     Ansi::Normal
                 }
