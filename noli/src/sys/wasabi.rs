@@ -1,6 +1,7 @@
 //! The system calls on WasabiOS.
 use crate::allocator::WaterMarkAllocator;
 use crate::sys::api::MouseEvent;
+use crate::sys::api::RawIpV4Addr;
 use crate::sys::api::SystemApi;
 use core::arch::asm;
 use core::slice;
@@ -62,6 +63,11 @@ impl SystemApi for Api {
         // they are until the app ends.
         let size = unsafe { (ptr as *const u64).read_unaligned() };
         Some(unsafe { slice::from_raw_parts(ptr, size as usize) })
+    }
+    fn nslookup(host: &str, result: &mut [RawIpV4Addr]) -> i64 {
+        let (host, host_len) = (host.as_ptr() as u64, host.len() as u64);
+        let (result, count) = (result.as_mut_ptr() as u64, result.len() as u64);
+        syscall(7, [host, host_len, result, count, 0]) as i64
     }
 }
 
