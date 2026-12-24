@@ -872,6 +872,12 @@ enum GdtAttr {
     KernelCode =
         BIT_TYPE_CODE | BIT_PRESENT | BIT_CS_LONG_MODE | BIT_CS_READABLE,
     KernelData = BIT_TYPE_DATA | BIT_PRESENT | BIT_DS_WRITABLE,
+    User64Code = BIT_TYPE_CODE
+        | BIT_PRESENT
+        | BIT_CS_LONG_MODE
+        | BIT_CS_READABLE
+        | BIT_DPL3,
+    UserData = BIT_TYPE_DATA | BIT_PRESENT | BIT_DS_WRITABLE | BIT_DPL3,
 }
 
 #[allow(dead_code)]
@@ -884,6 +890,14 @@ struct GdtrParameters {
 pub const KERNEL_CS: u16 = 1 << 3;
 pub const KERNEL_DS: u16 = 2 << 3;
 pub const TSS64_SEL: u16 = 3 << 3;
+// SYSRET takes the segments of ring 3 from three entries in a row:
+// the code segment for 32-bit apps, the stack segment, and the code
+// segment for 64-bit apps. The TSS descriptor is as large as two
+// entries, so these come at index 5 and later. The lowest two bits of
+// a selector are the privilege level that it asks for (RPL).
+pub const USER32_CS: u16 = 5 << 3 | 3;
+pub const USER_DS: u16 = 6 << 3 | 3;
+pub const USER64_CS: u16 = 7 << 3 | 3;
 
 #[allow(dead_code)]
 #[repr(C, packed)]
@@ -892,8 +906,19 @@ pub struct Gdt {
     kernel_code_segment: GdtSegmentDescriptor,
     kernel_data_segment: GdtSegmentDescriptor,
     task_state_segment: TaskStateSegment64Descriptor,
+    user_code_segment_32: GdtSegmentDescriptor,
+    user_data_segment: GdtSegmentDescriptor,
+    user_code_segment_64: GdtSegmentDescriptor,
 }
-const _: () = assert!(size_of::<Gdt>() == 40);
+const _: () = assert!(size_of::<Gdt>() == 64);
+const _: () =
+    assert!(offset_of!(Gdt, task_state_segment) == (TSS64_SEL & !7) as usize);
+const _: () =
+    assert!(offset_of!(Gdt, user_code_segment_32) == (USER32_CS & !7) as usize);
+const _: () =
+    assert!(offset_of!(Gdt, user_data_segment) == (USER_DS & !7) as usize);
+const _: () =
+    assert!(offset_of!(Gdt, user_code_segment_64) == (USER64_CS & !7) as usize);
 
 #[allow(dead_code)]
 pub struct GdtWrapper {
@@ -930,6 +955,12 @@ impl Default for GdtWrapper {
             kernel_data_segment: GdtSegmentDescriptor::new(GdtAttr::KernelData),
             task_state_segment: TaskStateSegment64Descriptor::new(
                 tss64.phys_addr(),
+            ),
+            // WasabiOS runs no 32-bit apps, so this entry stays empty.
+            user_code_segment_32: GdtSegmentDescriptor::null(),
+            user_data_segment: GdtSegmentDescriptor::new(GdtAttr::UserData),
+            user_code_segment_64: GdtSegmentDescriptor::new(
+                GdtAttr::User64Code,
             ),
         };
         let gdt = Box::pin(gdt);
