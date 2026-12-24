@@ -6,6 +6,7 @@ PATH_TO_EFI="$1"
 rm -rf mnt
 mkdir -p mnt/EFI/BOOT/
 cp ${PATH_TO_EFI} mnt/EFI/BOOT/BOOTX64.EFI
+cp default/* mnt/
 set +e
 mkdir -p log
 

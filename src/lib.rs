@@ -22,6 +22,7 @@ pub mod dns;
 pub mod eth;
 pub mod executor;
 pub mod font;
+pub mod fs;
 pub mod graphics;
 pub mod gui;
 pub mod hpet;
@@ -63,6 +64,7 @@ fn efi_main(
     image_handle: uefi::EfiHandle,
     efi_system_table: &uefi::EfiSystemTable,
 ) {
+    fs::init_root_files(image_handle, efi_system_table);
     init::init_basic_runtime(image_handle, efi_system_table);
     run_unit_tests()
 }
