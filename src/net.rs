@@ -4,6 +4,7 @@ use crate::arp::ArpPacket;
 use crate::dns;
 use crate::eth::EthernetAddr;
 use crate::executor::sleep;
+use crate::fs::find_root_file;
 use crate::hpet::global_timestamp;
 use crate::icmp;
 use crate::ip::parse_ipv4;
@@ -17,6 +18,7 @@ use crate::tcp::TCP_CLIENT_SOCKET;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::from_fn;
+use core::str;
 use core::time::Duration;
 
 /// ICMP echo payload length (bytes) used by [`ping_once_result`].
@@ -161,12 +163,41 @@ pub async fn getaddrinfo(
     }
 }
 
+/// Find `host` in `hosts`, the text of a hosts file. A line of it has
+/// an address and then the names of the host at that address, with
+/// spaces between them, as in /etc/hosts of Unix. What follows a # is
+/// a comment. Names are compared without telling capital letters
+/// from small ones, as DNS does.
+fn lookup_hosts_file(hosts: &str, host: &str) -> Option<IpV4Addr> {
+    for line in hosts.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        let mut words = line.split_whitespace();
+        let Some(Ok(addr)) = words.next().map(parse_ipv4) else {
+            continue;
+        };
+        if words.any(|name| name.eq_ignore_ascii_case(host)) {
+            return Some(addr);
+        }
+    }
+    None
+}
+
 /// Find the IPv4 addresses of `host`, which is either an address such
-/// as "10.0.2.15" or a name to ask the default DNS server about. This
-/// is what a program does with the host part of a URL before it
-/// connects. The result has one address or more.
+/// as "10.0.2.15" or a name. A name is looked for in the hosts file
+/// of the boot volume first, and the default DNS server is asked
+/// about it when it is not there. This is what a program does with
+/// the host part of a URL before it connects. The result has one
+/// address or more.
 pub async fn lookup_host(host: &str) -> Result<Vec<IpV4Addr>> {
+    // scripts/launch_qemu.sh puts default/hosts.txt in the root
+    // directory of the boot volume.
+    const HOSTS_FILE_NAME: &str = "hosts.txt";
     if let Ok(addr) = parse_ipv4(host) {
+        return Ok(vec![addr]);
+    }
+    let hosts = find_root_file(HOSTS_FILE_NAME);
+    let hosts = hosts.and_then(|file| str::from_utf8(file.data()).ok());
+    if let Some(addr) = hosts.and_then(|hosts| lookup_hosts_file(hosts, host)) {
         return Ok(vec![addr]);
     }
     getaddrinfo(host, default_dns_server()).await
@@ -278,6 +309,35 @@ mod tests {
         // in the unit tests to ask about it.
         assert!(block_on_with_tasks(lookup_host("10.0.2")).is_err());
         assert!(block_on_with_tasks(lookup_host("example.com")).is_err());
+    }
+    #[test_case]
+    fn lookup_hosts_file_finds_the_address_of_a_name() {
+        let hosts = "# A comment\n\
+                     10.0.2.2 host.test gateway.test # The host\n\
+                     \n\
+                     not.an.address broken.test\n\
+                     10.0.2.3\tdns.test\n\
+                     10.0.2.4 host.test\n";
+        let addr = |last| Some(IpV4Addr::new([10, 0, 2, last]));
+        // The first line that has the name is taken.
+        assert_eq!(lookup_hosts_file(hosts, "host.test"), addr(2));
+        assert_eq!(lookup_hosts_file(hosts, "gateway.test"), addr(2));
+        assert_eq!(lookup_hosts_file(hosts, "DNS.Test"), addr(3));
+        for name in ["test", "host.tes", "broken.test", "10.0.2.2", "The"] {
+            assert_eq!(lookup_hosts_file(hosts, name), None, "{name}");
+        }
+        assert_eq!(lookup_hosts_file("", "host.test"), None);
+    }
+    #[test_case]
+    fn lookup_host_finds_host_test_in_the_hosts_file() {
+        // default/hosts.txt gives host.test the address of the
+        // machine that runs QEMU. No DNS server is asked about it,
+        // so this works without a network.
+        let addrs = block_on_with_tasks(lookup_host("host.test"));
+        assert_eq!(addrs, Ok(vec![IpV4Addr::new([10, 0, 2, 2])]));
+        // A name that is not in the file still goes to the DNS
+        // server, which the unit tests have no NIC to reach.
+        assert!(block_on_with_tasks(lookup_host("nohost.test")).is_err());
     }
     #[test_case]
     fn tcp_functions_tell_that_there_is_no_connection() {
