@@ -57,7 +57,7 @@ fn no_op_raw_waker() -> RawWaker {
     let vtable = &RawWakerVTable::new(clone, no_op, no_op, no_op);
     RawWaker::new(null::<()>(), vtable)
 }
-fn no_op_waker() -> Waker {
+pub fn no_op_waker() -> Waker {
     unsafe { Waker::from_raw(no_op_raw_waker()) }
 }
 
