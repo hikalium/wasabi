@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use crate::acpi::RebootParams;
+use crate::app::LoadedApp;
 use crate::error;
 use crate::executor::sleep;
 use crate::executor::spawn_global;
@@ -540,6 +541,18 @@ pub fn run_cmd_cat(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn run_app(file: &[u8]) -> Result<()> {
+    let app = LoadedApp::load(file)?;
+    let (start, end) = app.image_range();
+    info!("app: loaded at {start:#X}..{end:#X}");
+    info!("app: calling the entry point at {:#X}", app.entry());
+    // SAFETY: Nothing makes this safe yet. The app is trusted not to
+    // break the OS.
+    let code = unsafe { app.call() };
+    println!("app: returned {code}");
+    Ok(())
+}
+
 pub fn run_cmd(cmdline: &str) -> Result<()> {
     let args = cmdline.trim();
     let args: Vec<&str> = args.split(' ').collect();
@@ -565,7 +578,12 @@ pub fn run_cmd(cmdline: &str) -> Result<()> {
                 Ok(())
             }
             "" => Ok(()),
-            _ => Err("Unknown command"),
+            // What is not a command of the OS may be the name of an
+            // app in the boot volume.
+            _ => match find_root_file(cmd) {
+                Some(file) => run_app(file.data()),
+                None => Err("Unknown command"),
+            },
         }
     } else {
         Ok(())
