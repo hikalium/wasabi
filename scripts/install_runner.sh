@@ -5,11 +5,15 @@ function do_install() {
     pwd
     mkdir -p ./EFI/BOOT/
     cp "${EFI_PATH}" ./EFI/BOOT/BOOTX64.EFI
+    # The files that the OS reads from the boot volume, such as the
+    # dictionary of the IME.
+    cp "${PROJ_ROOT}"/default/* .
     find ./EFI
     popd > /dev/null
 }
 
 cd "$(dirname "$(cargo locate-project --message-format plain)")"
+PROJ_ROOT="$(pwd)"
 EFI_PATH="$1"
 EFI_PATH="$(readlink -f ${EFI_PATH})"
 echo "Using image at: ${EFI_PATH}"
