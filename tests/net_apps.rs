@@ -71,6 +71,9 @@ async fn net_apps_test() -> Result<()> {
         // No DNS server has an address for a name that ends with
         // ".invalid" (RFC 6761), whether one can be reached or not.
         (&["dig", "wasabi.invalid"], 1),
+        // default/hosts.txt has the address of this name, which is
+        // the machine that runs QEMU.
+        (&["dig", "host.test"], 0),
         // scripts/launch_qemu.sh hands every connection to
         // 10.0.2.100:80 to tools/http_test_server, which has a page
         // at /hello and answers anything else with the status 404.
