@@ -44,3 +44,9 @@ harness = false
 [[test]]
 name = "app_paint"
 harness = false
+
+# In-OS integration test: runs the apps that use the network through
+# the system calls of the OS.
+[[test]]
+name = "net_apps"
+harness = false
