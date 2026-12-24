@@ -69,6 +69,18 @@ impl SystemApi for Api {
         let (result, count) = (result.as_mut_ptr() as u64, result.len() as u64);
         syscall(7, [host, host_len, result, count, 0]) as i64
     }
+    fn open_tcp_socket(ip: RawIpV4Addr, port: u16) -> i64 {
+        let ip = u32::from_be_bytes(ip) as u64;
+        syscall(8, [ip, port as u64, 0, 0, 0]) as i64
+    }
+    fn write_to_tcp_socket(handle: i64, buf: &[u8]) -> i64 {
+        let (buf, len) = (buf.as_ptr() as u64, buf.len() as u64);
+        syscall(9, [handle as u64, buf, len, 0, 0]) as i64
+    }
+    fn read_from_tcp_socket(handle: i64, buf: &mut [u8]) -> i64 {
+        let (buf, len) = (buf.as_mut_ptr() as u64, buf.len() as u64);
+        syscall(10, [handle as u64, buf, len, 0, 0]) as i64
+    }
 }
 
 // The memory that an app can allocate while it runs. It is a part of
