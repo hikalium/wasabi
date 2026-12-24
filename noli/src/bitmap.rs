@@ -2,6 +2,8 @@
 //! that draw on it.
 extern crate alloc;
 
+use crate::error::Error;
+use crate::error::Result;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -49,6 +51,56 @@ impl BitmapBuffer {
     }
 }
 
+pub fn bitmap_draw_point(
+    buf: &mut BitmapBuffer,
+    color: u32,
+    x: i64,
+    y: i64,
+) -> Result<()> {
+    *buf.pixel_at_mut(x, y).ok_or(Error::GraphicsOutOfRange)? = color;
+    Ok(())
+}
+
+/// Returns an error unless every pixel of the `w` x `h` area whose
+/// top left corner is at (px, py) is in the picture.
+fn check_area(
+    buf: &BitmapBuffer,
+    px: i64,
+    py: i64,
+    w: i64,
+    h: i64,
+) -> Result<()> {
+    if px < 0
+        || py < 0
+        || w < 0
+        || h < 0
+        || px + w > buf.width()
+        || py + h > buf.height()
+    {
+        Err(Error::GraphicsOutOfRange)
+    } else {
+        Ok(())
+    }
+}
+
+/// Fills the `w` x `h` area whose top left corner is at (px, py).
+pub fn bitmap_draw_rect(
+    buf: &mut BitmapBuffer,
+    color: u32,
+    px: i64,
+    py: i64,
+    w: i64,
+    h: i64,
+) -> Result<()> {
+    check_area(buf, px, py, w, h)?;
+    for y in py..py + h {
+        for x in px..px + w {
+            bitmap_draw_point(buf, color, x, y)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +134,58 @@ mod tests {
             assert_eq!(buf.pixel_at_mut(x, y), None, "({x}, {y})");
         }
         assert_eq!(buf.pixel_at(2, 1), Some(0));
+    }
+    #[test]
+    fn draw_point_sets_one_pixel() {
+        let mut buf = BitmapBuffer::new(3, 2);
+        assert_eq!(bitmap_draw_point(&mut buf, 0xff0000, 2, 0), Ok(()));
+        assert_eq!(bitmap_draw_point(&mut buf, 0xff0000, 0, 1), Ok(()));
+        assert_eq!(to_text(&buf, 0xff0000), ["..#", "#.."]);
+    }
+    #[test]
+    fn draw_point_fails_out_of_the_bitmap() {
+        let mut buf = BitmapBuffer::new(3, 2);
+        for (x, y) in [(-1, 0), (0, -1), (3, 0), (0, 2)] {
+            assert_eq!(
+                bitmap_draw_point(&mut buf, 1, x, y),
+                Err(Error::GraphicsOutOfRange),
+                "({x}, {y})"
+            );
+        }
+        assert_eq!(to_text(&buf, 0), ["###", "###"]);
+    }
+    #[test]
+    fn draw_rect_fills_the_area() {
+        let mut buf = BitmapBuffer::new(5, 4);
+        assert_eq!(bitmap_draw_rect(&mut buf, 7, 1, 1, 3, 2), Ok(()));
+        assert_eq!(to_text(&buf, 7), [".....", ".###.", ".###.", "....."]);
+        assert_eq!(bitmap_draw_rect(&mut buf, 7, 0, 0, 5, 4), Ok(()));
+        assert_eq!(to_text(&buf, 7), ["#####", "#####", "#####", "#####"]);
+    }
+    #[test]
+    fn draw_rect_of_no_area_draws_nothing() {
+        let mut buf = BitmapBuffer::new(5, 4);
+        assert_eq!(bitmap_draw_rect(&mut buf, 7, 1, 1, 0, 2), Ok(()));
+        assert_eq!(bitmap_draw_rect(&mut buf, 7, 1, 1, 3, 0), Ok(()));
+        assert_eq!(to_text(&buf, 0), ["#####", "#####", "#####", "#####"]);
+    }
+    #[test]
+    fn draw_rect_fails_when_a_part_is_out_of_the_bitmap() {
+        let mut buf = BitmapBuffer::new(5, 4);
+        for (px, py, w, h) in [
+            (-1, 0, 2, 2),
+            (0, -1, 2, 2),
+            (4, 0, 2, 2),
+            (0, 3, 2, 2),
+            (1, 1, -1, 2),
+            (1, 1, 2, -1),
+        ] {
+            assert_eq!(
+                bitmap_draw_rect(&mut buf, 7, px, py, w, h),
+                Err(Error::GraphicsOutOfRange),
+                "({px}, {py}, {w}, {h})"
+            );
+        }
+        assert_eq!(to_text(&buf, 0), ["#####", "#####", "#####", "#####"]);
     }
 }
