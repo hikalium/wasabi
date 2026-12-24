@@ -6,6 +6,7 @@ use crate::elf::R_X86_64_RELATIVE;
 use crate::executor::no_op_waker;
 use crate::input::GLOBAL_INPUT_MANAGER;
 use crate::result::Result;
+use crate::syscall::close_tcp_connection;
 use crate::x86::enter_user_mode;
 use crate::x86::load_kernel_data_segments;
 use crate::x86::load_user_data_segments;
@@ -260,6 +261,10 @@ impl RunningApp {
         unsafe { switch_context(OS_RSP.as_ptr(), self.rsp) };
         CURRENT_APP.store(null_mut(), SeqCst);
         load_kernel_data_segments();
+        if self.exit.is_some() {
+            // The app may have ended with its TCP connection open.
+            close_tcp_connection();
+        }
         Ok(self.exit)
     }
 }
