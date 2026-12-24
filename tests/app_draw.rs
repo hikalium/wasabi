@@ -7,9 +7,7 @@
 //! asks for with the system call reach the frame buffer, where the
 //! test reads them back.
 //!
-//! The test runs the app by itself and not from the console: the
-//! console prints a line when an app ends, and that clears a row of
-//! the screen that may cross the square.
+//! The test runs the app by itself and not from the console.
 #![no_std]
 #![no_main]
 

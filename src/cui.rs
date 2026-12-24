@@ -36,6 +36,7 @@ use crate::keyboard::KeyEvent;
 use crate::mutex::Mutex;
 use crate::net;
 use crate::print;
+use crate::print::console_top;
 use crate::print::cursor_position;
 use crate::println;
 use crate::result::Result;
@@ -136,6 +137,21 @@ fn encode_line_diff(old: &[StyledChar], new: &[StyledChar]) -> String {
 // How many candidates the candidate window shows at once.
 const CANDIDATE_WINDOW_SLOTS: usize = 3;
 
+// Returns the y of the candidate window for a cursor at `cursor_y`:
+// the line below it. The line below the bottom one of the screen is
+// the top one of the console, as for the text writer.
+fn candidate_window_y(
+    cursor_y: i64,
+    screen_height: i64,
+    console_top: i64,
+) -> i64 {
+    if cursor_y + 16 < screen_height {
+        cursor_y + 16
+    } else {
+        console_top
+    }
+}
+
 // The page of candidates that the selected one is on, and where the
 // selected one is within that page.
 fn candidate_page(candidates: &[String], index: usize) -> (&[String], usize) {
@@ -223,6 +239,7 @@ impl Console {
     fn update_candidate_window(&mut self) {
         let (cx, cy) = cursor_position();
         let (_, vh) = global_vram_resolutions();
+        let top = console_top();
         let buf = &mut *GLOBAL_VRAM.lock();
         if let Some(r) = self.candidate_window.take() {
             let _ = fill_rect(buf, 0x000000, r.x(), r.y(), r.w(), r.h());
@@ -231,10 +248,9 @@ impl Console {
             return;
         };
         let (page, selected) = candidate_page(candidates, index);
-        // Below the start of the pending text. The line below the
-        // bottom one is the top one, as for the text writer.
+        // Below the start of the pending text.
         let x = (cx - text_width(self.ime.pending())).max(0);
-        let y = if cy + 16 < vh { cy + 16 } else { 0 };
+        let y = candidate_window_y(cy, vh, top);
         let w = page.iter().map(|c| text_width(c) + 8).sum::<i64>() + 8;
         let _ = fill_rect(buf, 0x404040, x, y, w, 16);
         let mut cx = x + 8;
@@ -1316,6 +1332,17 @@ mod line_edit_tests {
         assert_eq!(candidate_page(&all, 0), (&all[..3], 0));
         assert_eq!(candidate_page(&all, 2), (&all[..3], 2));
         assert_eq!(candidate_page(&all, 3), (&all[3..], 0));
+    }
+
+    #[test_case]
+    fn candidate_window_comes_back_to_the_top_of_the_console() {
+        // A screen of 800 pixels, of which the console has the 12
+        // lines at the bottom: from y = 608 to the line at y = 784.
+        assert_eq!(candidate_window_y(608, 800, 608), 624);
+        assert_eq!(candidate_window_y(768, 800, 608), 784);
+        assert_eq!(candidate_window_y(784, 800, 608), 608);
+        // A console that has the whole screen.
+        assert_eq!(candidate_window_y(784, 800, 0), 0);
     }
 
     #[test_case]
