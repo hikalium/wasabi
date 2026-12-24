@@ -4,6 +4,9 @@ extern crate alloc;
 
 use crate::error::Error;
 use crate::error::Result;
+use crate::font::glyph_of;
+use crate::font::FONT_HEIGHT;
+use crate::font::FONT_WIDTH;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::max;
@@ -135,6 +138,45 @@ pub fn bitmap_draw_line(
     // The divisions round toward 0, so the last column may stop one
     // pixel short of the end.
     bitmap_draw_point(buf, color, x1, y1)
+}
+
+/// Draws `c` with its top left corner at (px, py). A pixel of the
+/// font becomes a square of `scale` x `scale` pixels.
+pub fn bitmap_draw_char(
+    buf: &mut BitmapBuffer,
+    color: u32,
+    px: i64,
+    py: i64,
+    c: char,
+    scale: i64,
+) -> Result<()> {
+    check_area(buf, px, py, FONT_WIDTH * scale, FONT_HEIGHT * scale)?;
+    for (y, row) in glyph_of(c).iter().enumerate() {
+        for x in 0..FONT_WIDTH {
+            if row >> x & 1 == 1 {
+                let px = px + x * scale;
+                let py = py + y as i64 * scale;
+                bitmap_draw_rect(buf, color, px, py, scale, scale)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Draws `s` on one line from (px, py) to the right.
+pub fn bitmap_draw_string(
+    buf: &mut BitmapBuffer,
+    color: u32,
+    px: i64,
+    py: i64,
+    s: &str,
+    scale: i64,
+) -> Result<()> {
+    for (i, c) in s.chars().enumerate() {
+        let px = px + i as i64 * FONT_WIDTH * scale;
+        bitmap_draw_char(buf, color, px, py, c, scale)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -276,5 +318,109 @@ mod tests {
             );
         }
         assert_eq!(to_text(&buf, 0), ["#####", "#####", "#####", "#####"]);
+    }
+
+    /// Returns the pixels of `c` as a picture of the size of the font.
+    fn glyph_picture(c: char) -> BitmapBuffer {
+        let mut buf = BitmapBuffer::new(FONT_WIDTH, FONT_HEIGHT);
+        bitmap_draw_char(&mut buf, 7, 0, 0, c, 1).unwrap();
+        buf
+    }
+    #[test]
+    fn draw_char_draws_the_glyph() {
+        // 0x21 in font.txt.
+        const EXCLAMATION: [&str; 16] = [
+            "........", "...#....", "...#....", "...#....", "...#....",
+            "...#....", "...#....", "...#....", "...#....", "...#....",
+            "........", "........", "...#....", "...#....", "........",
+            "........",
+        ];
+        assert_eq!(to_text(&glyph_picture('!'), 7), EXCLAMATION);
+    }
+    #[test]
+    fn draw_char_keeps_the_pixels_that_the_glyph_does_not_have() {
+        let mut buf = BitmapBuffer::new(10, 18);
+        bitmap_draw_rect(&mut buf, 3, 0, 0, 10, 18).unwrap();
+        assert_eq!(bitmap_draw_char(&mut buf, 7, 1, 1, '!', 1), Ok(()));
+        let glyph = glyph_picture('!');
+        for y in 0..18 {
+            for x in 0..10 {
+                let expected = match glyph.pixel_at(x - 1, y - 1) {
+                    Some(7) => 7,
+                    _ => 3,
+                };
+                assert_eq!(buf.pixel_at(x, y), Some(expected), "({x}, {y})");
+            }
+        }
+    }
+    #[test]
+    fn draw_char_makes_a_pixel_of_the_font_a_square_of_the_scale() {
+        let glyph = glyph_picture('A');
+        for scale in 1..=3 {
+            let mut buf = BitmapBuffer::new(
+                FONT_WIDTH * scale + 2,
+                FONT_HEIGHT * scale + 1,
+            );
+            assert_eq!(bitmap_draw_char(&mut buf, 7, 2, 1, 'A', scale), Ok(()));
+            for y in 0..buf.height() {
+                for x in 0..buf.width() {
+                    let expected = match (x >= 2, y >= 1) {
+                        (true, true) => glyph
+                            .pixel_at((x - 2) / scale, (y - 1) / scale)
+                            .unwrap(),
+                        _ => 0,
+                    };
+                    assert_eq!(
+                        buf.pixel_at(x, y),
+                        Some(expected),
+                        "({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn draw_char_fails_when_a_part_is_out_of_the_bitmap() {
+        for scale in 1..=3 {
+            let (w, h) = (FONT_WIDTH * scale, FONT_HEIGHT * scale);
+            let mut buf = BitmapBuffer::new(w + 1, h + 1);
+            for (px, py) in [(-1, 0), (0, -1), (2, 0), (0, 2)] {
+                assert_eq!(
+                    bitmap_draw_char(&mut buf, 7, px, py, 'A', scale),
+                    Err(Error::GraphicsOutOfRange),
+                    "({px}, {py}) x{scale}"
+                );
+            }
+            assert_eq!(buf, BitmapBuffer::new(w + 1, h + 1));
+            assert_eq!(bitmap_draw_char(&mut buf, 7, 1, 1, 'A', scale), Ok(()));
+        }
+    }
+    #[test]
+    fn draw_string_puts_the_characters_side_by_side() {
+        for scale in 1..=3 {
+            let (w, h) = (FONT_WIDTH * scale, FONT_HEIGHT * scale);
+            let mut buf = BitmapBuffer::new(1 + w * 3, 2 + h);
+            let mut expected = BitmapBuffer::new(1 + w * 3, 2 + h);
+            assert_eq!(
+                bitmap_draw_string(&mut buf, 7, 1, 2, "A!b", scale),
+                Ok(())
+            );
+            bitmap_draw_char(&mut expected, 7, 1, 2, 'A', scale).unwrap();
+            bitmap_draw_char(&mut expected, 7, 1 + w, 2, '!', scale).unwrap();
+            bitmap_draw_char(&mut expected, 7, 1 + w * 2, 2, 'b', scale)
+                .unwrap();
+            assert_eq!(buf, expected);
+        }
+    }
+    #[test]
+    fn draw_string_stops_at_the_character_that_does_not_fit() {
+        let mut buf = BitmapBuffer::new(FONT_WIDTH * 2 + 7, FONT_HEIGHT);
+        let mut expected = BitmapBuffer::new(FONT_WIDTH * 2 + 7, FONT_HEIGHT);
+        assert_eq!(
+            bitmap_draw_string(&mut buf, 7, 0, 0, "abc", 1),
+            Err(Error::GraphicsOutOfRange)
+        );
+        bitmap_draw_string(&mut expected, 7, 0, 0, "ab", 1).unwrap();
+        assert_eq!(buf, expected);
     }
 }
