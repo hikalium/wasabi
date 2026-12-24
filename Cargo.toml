@@ -32,3 +32,9 @@ harness = false
 [[test]]
 name = "app_draw"
 harness = false
+
+# In-OS integration test: moves the mouse of QEMU over QMP and checks
+# that the OS sees it move.
+[[test]]
+name = "mouse"
+harness = false
