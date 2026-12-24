@@ -41,12 +41,17 @@ else
   echo "Could not build tools/http_test_server; starting without it"
 fi
 
+# The -qmp line below lets the tests that use the mouse tell QEMU to
+# move it (tests/common/mod.rs): QEMU listens for QMP commands on port
+# 2346 of this machine, where the OS can connect through the gateway of
+# its network.
 "${QEMU}" \
   -m 4G \
   -bios third_party/ovmf/RELEASEX64_OVMF.fd \
   -machine q35 \
   -drive format=raw,file=fat:rw:mnt \
   -monitor telnet:0.0.0.0:2345,server,nowait,logfile=log/qemu_monitor.txt \
+  -qmp tcp:127.0.0.1:2346,server,nowait \
   -chardev stdio,id=char_com1,mux=on,logfile=log/com1.txt \
   -serial chardev:char_com1 \
   -device qemu-xhci \
