@@ -241,6 +241,9 @@ enum EscapeState {
 
 pub struct BitmapTextWriter<'a, T> {
     buf: &'a Mutex<T>,
+    // How many lines at the bottom of the bitmap the text goes to.
+    // None is for the whole bitmap.
+    lines: Option<i64>,
     cursor_x: i64,
     cursor_y: i64,
     underline: bool,
@@ -250,15 +253,37 @@ impl<'a, T: Bitmap> BitmapTextWriter<'a, T> {
     pub const fn new(buf: &'a Mutex<T>) -> Self {
         Self {
             buf,
+            lines: None,
             cursor_x: 0,
             cursor_y: 0,
             underline: false,
             esc: EscapeState::Ground,
         }
     }
+    /// Makes a writer that keeps its text in the `lines` lines at the
+    /// bottom of the bitmap, and leaves the rest of it to others.
+    pub const fn new_at_bottom(buf: &'a Mutex<T>, lines: i64) -> Self {
+        let mut writer = Self::new(buf);
+        writer.lines = Some(lines);
+        writer
+    }
     /// The top-left pixel of the cell the next char will be drawn in.
     pub fn cursor(&self) -> (i64, i64) {
         (self.cursor_x, self.cursor_y)
+    }
+    // The y of the first line of the text in a bitmap that is `h`
+    // pixels high.
+    fn top_in(&self, h: i64) -> i64 {
+        match self.lines {
+            Some(lines) => (h - lines * 16).max(0),
+            None => 0,
+        }
+    }
+    /// The y of the first line of the text. The line after the last
+    /// one is this line again.
+    pub fn top(&self) -> i64 {
+        let h = self.buf.lock().height();
+        self.top_in(h)
     }
     // Applies one SGR (Select Graphic Rendition) parameter. Only the
     // underline switch is understood; everything else is ignored.
@@ -328,8 +353,9 @@ impl<'a, T: Bitmap> BitmapTextWriter<'a, T> {
             self.cursor_y += 16;
             adjusted = true;
         }
-        if self.cursor_y >= h {
-            self.cursor_y = 0;
+        let top = self.top_in(h);
+        if self.cursor_y >= h || self.cursor_y < top {
+            self.cursor_y = top;
             adjusted = true;
         }
         adjusted
@@ -349,8 +375,9 @@ impl<'a, T: Bitmap> BitmapTextWriter<'a, T> {
             self.cursor_y += 16;
             adjusted = true;
         }
-        if self.cursor_y >= h {
-            self.cursor_y = 0;
+        let top = self.top_in(h);
+        if self.cursor_y >= h || self.cursor_y < top {
+            self.cursor_y = top;
             adjusted = true;
         }
         adjusted
@@ -635,6 +662,42 @@ mod bmp_text_writer_tests {
         writer.write_str("\x1b[4m日\x08\x08").unwrap();
         assert_eq!(writer.cursor_x, 0);
         assert_eq!(*bmp.lock(), *new_line_bmp().lock());
+    }
+
+    #[test_case]
+    fn writer_at_bottom_keeps_the_rows_above_its_lines() {
+        // A bitmap of three text lines, of which the writer has the
+        // two at the bottom.
+        let new_bmp = || Mutex::new(BitmapBuffer::new(24, 48, 24));
+        let bmp = new_bmp();
+        fill_rect(&mut *bmp.lock(), 0x00ff00, 0, 0, 24, 48).unwrap();
+        let mut writer = BitmapTextWriter::new_at_bottom(&bmp, 2);
+        assert_eq!(writer.top(), 16);
+        // The first char goes to the first line of the two, which is
+        // cleared for it.
+        writer.write_str("A").unwrap();
+        assert_eq!(writer.cursor(), (8, 16));
+        // The line after the last one is the first one again.
+        for (s, cursor) in [("\n", (0, 32)), ("B\n", (0, 16)), ("C", (8, 16))] {
+            writer.write_str(s).unwrap();
+            assert_eq!(writer.cursor(), cursor, "{s:?}");
+        }
+        // The same text in a bitmap of two lines, with the green
+        // line that the writer has not touched over it.
+        let lines = new_bmp();
+        BitmapTextWriter::new(&lines).write_str("C\nB").unwrap();
+        let expected = new_bmp();
+        fill_rect(&mut *expected.lock(), 0x00ff00, 0, 0, 24, 16).unwrap();
+        for y in 0..32 {
+            for x in 0..24 {
+                let color = *lines.lock().pixel_at_mut(x, y).unwrap();
+                *expected.lock().pixel_at_mut(x, y + 16).unwrap() = color;
+            }
+        }
+        assert_eq!(*bmp.lock(), *expected.lock());
+        // More lines than the bitmap has are the whole bitmap.
+        assert_eq!(BitmapTextWriter::new_at_bottom(&bmp, 4).top(), 0);
+        assert_eq!(BitmapTextWriter::new(&bmp).top(), 0);
     }
 
     #[test_case]

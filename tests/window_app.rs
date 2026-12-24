@@ -14,11 +14,11 @@ use wasabi::boot::setup_system;
 use wasabi::executor::sleep;
 use wasabi::executor::spawn_global;
 use wasabi::graphics::Bitmap;
+use wasabi::gui::global_vram_resolutions;
 use wasabi::gui::GLOBAL_VRAM;
 use wasabi::input::KeyInput;
 use wasabi::input::GLOBAL_INPUT_MANAGER;
 use wasabi::keyboard::KeyEvent;
-use wasabi::print::cursor_position;
 use wasabi::println;
 use wasabi::qemu::exit_qemu;
 use wasabi::qemu::QemuExitCode;
@@ -71,25 +71,13 @@ fn count_pixels(color: u32, x: i64, y: i64, w: i64, h: i64) -> usize {
         .count()
 }
 
-/// The messages of the boot go to the screen as well. Waits until
-/// none has come for a second, so that none lands on the window.
-async fn wait_for_quiet_screen() {
-    let mut last = cursor_position();
-    loop {
-        sleep(Duration::from_secs(1)).await;
-        let now = cursor_position();
-        if now == last {
-            return;
-        }
-        last = now;
-    }
-}
-
 async fn window_app_test() -> Result<()> {
     // The area under the title bar starts at this y of the window.
     const CONTENT: i64 = TITLE_BAR_HEIGHT;
-    wait_for_quiet_screen().await;
-    // Type the name of the app and Enter, as a user does.
+    // Type the name of the app and Enter, as a user does. The
+    // messages of the boot may still be coming: they go to the
+    // console at the bottom of the screen, not to where the window
+    // is.
     for c in "window".chars() {
         GLOBAL_INPUT_MANAGER.push_key_input(KeyInput::Down(KeyEvent::Char(c)));
     }
@@ -99,6 +87,14 @@ async fn window_app_test() -> Result<()> {
     // its first pixel is there.
     while pixel_of_window(0, 0) != Some(DARKBLUE) {
         sleep(Duration::from_millis(100)).await;
+    }
+    // As many lines as the screen has from its top to its bottom.
+    // The console keeps to the lines at the bottom of the screen, so
+    // none of them lands on the window: the checks below would see
+    // the row that a line has cleared.
+    let (_, screen_height) = global_vram_resolutions();
+    for i in 0..screen_height / 16 {
+        println!("window_app: line {i} printed with the window shown");
     }
     for (what, x, y, expected) in [
         (
