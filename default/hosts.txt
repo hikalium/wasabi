@@ -1,0 +1,9 @@
+# The hosts that WasabiOS knows by name without asking a DNS server.
+# A line has an IPv4 address and then the names of the host at that
+# address, with spaces between them. What follows a # is a comment.
+
+# The machine that runs QEMU. The user network of QEMU shows it to
+# the OS at the second address of the network, which is also the
+# gateway: a server that listens on a port of that machine can be
+# reached at the same port of this address.
+10.0.2.2 host.test
