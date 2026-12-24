@@ -777,10 +777,53 @@ fn paint_color(key: char) -> Option<u32> {
         .map(|(_, c)| *c)
 }
 
+// Where the button of the i-th color is: the buttons stand in a row
+// along the top of the screen.
+fn paint_button_rect(i: usize) -> Option<Rect> {
+    Rect::new(8 + 40 * i as i64, 8, 32, 32)
+}
+
+// The color of the button at (x, y), if there is a button there.
+fn paint_color_at(x: i64, y: i64) -> Option<u32> {
+    PAINT_COLORS.iter().enumerate().find_map(|(i, (_, c))| {
+        paint_button_rect(i)?.contains_point(x, y).then_some(*c)
+    })
+}
+
+// Draws a button for every color. The one of the color in use is
+// drawn pressed.
+fn draw_paint_buttons<T: Bitmap>(buf: &mut T, color: u32) {
+    for (i, (_, c)) in PAINT_COLORS.iter().enumerate() {
+        if let Some(r) = paint_button_rect(i) {
+            let is_pressed = *c == color;
+            let _ =
+                draw_button(buf, r.x(), r.y(), r.w(), r.h(), *c, is_pressed);
+        }
+    }
+}
+
+// Draws a part of a stroke as draw_stroke() does, except a part that
+// starts or ends on a button: that part would paint over the button.
+fn draw_stroke_off_buttons<T: Bitmap>(
+    buf: &mut T,
+    color: u32,
+    prev: MouseEvent,
+    curr: MouseEvent,
+) {
+    let on_button =
+        |e: MouseEvent| paint_color_at(e.position.x, e.position.y).is_some();
+    if !on_button(prev) && !on_button(curr) {
+        draw_stroke(buf, color, prev, curr);
+    }
+}
+
 async fn demo_paint_task() -> Result<()> {
     info!("Hold the left button to draw.");
-    info!("Press r, g, b or w to pick a color, and q to quit.");
+    info!("Click a button or press r, g, b or w to pick a color.");
+    info!("Press q to quit.");
     let mut color = 0xffffff;
+    // The color that the buttons show as the one in use.
+    let mut shown_color = None;
     let mut prev = GLOBAL_INPUT_MANAGER.current_mouse_state();
     loop {
         while let Some(k) = GLOBAL_INPUT_MANAGER.pop_key_input() {
@@ -793,7 +836,15 @@ async fn demo_paint_task() -> Result<()> {
             }
         }
         let curr = GLOBAL_INPUT_MANAGER.current_mouse_state();
-        draw_stroke(&mut *GLOBAL_VRAM.lock(), color, prev, curr);
+        let on_button = paint_color_at(curr.position.x, curr.position.y);
+        if let (Some(c), true) = (on_button, curr.button.l()) {
+            color = c;
+        }
+        if shown_color != Some(color) {
+            draw_paint_buttons(&mut *GLOBAL_VRAM.lock(), color);
+            shown_color = Some(color);
+        }
+        draw_stroke_off_buttons(&mut *GLOBAL_VRAM.lock(), color, prev, curr);
         prev = curr;
         sleep(Duration::from_millis(10)).await;
     }
@@ -801,8 +852,13 @@ async fn demo_paint_task() -> Result<()> {
 
 #[cfg(test)]
 mod paint_tests {
+    use super::draw_paint_buttons;
     use super::draw_stroke;
+    use super::draw_stroke_off_buttons;
+    use super::paint_button_rect;
     use super::paint_color;
+    use super::paint_color_at;
+    use super::PAINT_COLORS;
     use crate::bitmap::BitmapBuffer;
     use crate::graphics::Bitmap;
     use crate::input::MouseButtonState;
@@ -848,6 +904,52 @@ mod paint_tests {
         assert_eq!(paint_color('b'), Some(0x0000ff));
         assert_eq!(paint_color('w'), Some(0xffffff));
         assert_eq!(paint_color('x'), None);
+    }
+
+    #[test_case]
+    fn each_button_gives_its_own_color() {
+        for (i, (_, color)) in PAINT_COLORS.iter().enumerate() {
+            let r = paint_button_rect(i).unwrap();
+            let (x, y) = (r.x() + r.w() / 2, r.y() + r.h() / 2);
+            assert_eq!(paint_color_at(x, y), Some(*color));
+        }
+        // Between the first two buttons, and below the row.
+        assert_eq!(paint_color_at(8 + 32 + 4, 8 + 16), None);
+        assert_eq!(paint_color_at(8 + 16, 8 + 32 + 4), None);
+    }
+
+    #[test_case]
+    fn only_the_button_of_the_color_in_use_is_drawn_pressed() {
+        let mut buf = BitmapBuffer::new(200, 48, 200);
+        draw_paint_buttons(&mut buf, 0x00ff00);
+        for (i, (_, color)) in PAINT_COLORS.iter().enumerate() {
+            let r = paint_button_rect(i).unwrap();
+            let (x, y) = (r.x() + r.w() / 2, r.y() + r.h() / 2);
+            assert_eq!(buf.pixel_at_mut(x, y).copied(), Some(*color));
+            // The top edge of a pressed button is dark.
+            let edge = if *color == 0x00ff00 {
+                0x000000
+            } else {
+                0xffffff
+            };
+            assert_eq!(buf.pixel_at_mut(x, r.y()).copied(), Some(edge));
+        }
+    }
+
+    #[test_case]
+    fn stroke_is_not_drawn_from_a_button_or_onto_a_button() {
+        let r = paint_button_rect(0).unwrap();
+        let on = mouse(true, r.x() + 4, r.y() + 4);
+        let below = mouse(true, r.x() + 4, r.y() + r.h() + 4);
+        let aside = mouse(true, r.x() + 8, r.y() + r.h() + 4);
+        for (prev, curr) in [(on, below), (below, on), (on, on)] {
+            let mut buf = BitmapBuffer::new(200, 48, 200);
+            draw_stroke_off_buttons(&mut buf, COLOR, prev, curr);
+            assert_eq!(count_drawn(&mut buf), 0);
+        }
+        let mut buf = BitmapBuffer::new(200, 48, 200);
+        draw_stroke_off_buttons(&mut buf, COLOR, below, aside);
+        assert_eq!(count_drawn(&mut buf), 4);
     }
 
     #[test_case]
