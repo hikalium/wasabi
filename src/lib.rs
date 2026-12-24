@@ -65,6 +65,7 @@ fn efi_main(
     efi_system_table: &uefi::EfiSystemTable,
 ) {
     fs::init_root_files(image_handle, efi_system_table);
+    ime::load_dict();
     init::init_basic_runtime(image_handle, efi_system_table);
     run_unit_tests()
 }
