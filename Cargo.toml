@@ -50,3 +50,9 @@ harness = false
 [[test]]
 name = "net_apps"
 harness = false
+
+# In-OS integration test: runs the bitmap app and reads back the
+# picture that it has sent to the screen.
+[[test]]
+name = "app_bitmap"
+harness = false
