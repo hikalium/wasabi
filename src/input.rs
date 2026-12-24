@@ -10,7 +10,7 @@ use crate::result::Result;
 use alloc::collections::VecDeque;
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct MouseButtonState(u64);
 pub const MOUSE_BUTTON_L: u64 = 1 << 0;
 pub const MOUSE_BUTTON_C: u64 = 1 << 1;
@@ -38,7 +38,7 @@ impl MouseButtonState {
 // Moving right or down increases the value on each axis.
 // Unit: px
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct PointerPosition {
     pub x: i64,
     pub y: i64,
@@ -50,7 +50,7 @@ impl PointerPosition {
 }
 
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct MouseEvent {
     pub button: MouseButtonState,
     pub position: PointerPosition,
@@ -72,6 +72,8 @@ pub struct InputManager {
     key_inputs: Mutex<VecDeque<KeyInput>>,
     mouse_events: Mutex<VecDeque<MouseEvent>>,
     current_mouse_state: Mutex<MouseEvent>,
+    // The mouse events that the app has not taken yet, oldest first.
+    app_mouse_events: Mutex<VecDeque<MouseEvent>>,
 }
 impl InputManager {
     const fn new() -> Self {
@@ -82,6 +84,7 @@ impl InputManager {
                 button: MouseButtonState::from_lrc(false, false, false),
                 position: PointerPosition::from_xy(0, 0),
             }),
+            app_mouse_events: Mutex::new(VecDeque::new()),
         }
     }
     pub fn push_key_input(&self, k: KeyInput) {
@@ -99,6 +102,33 @@ impl InputManager {
     pub fn current_mouse_state(&self) -> MouseEvent {
         *self.current_mouse_state.lock()
     }
+    /// Keeps e for the app, which takes the events in order with
+    /// pop_app_mouse_event(). An app that is busy takes them late,
+    /// and looking only at the current state then would miss a
+    /// button that went down and up in the meantime. While the
+    /// buttons stay the same, only the first event and the last one
+    /// are kept: the app needs to know where a button went down or
+    /// up and where the pointer is now, but not every place that the
+    /// pointer has passed.
+    pub fn push_app_mouse_event(&self, e: MouseEvent) {
+        let mut events = self.app_mouse_events.lock();
+        let len = events.len();
+        if len >= 2
+            && events[len - 1].button == e.button
+            && events[len - 2].button == e.button
+        {
+            events.pop_back();
+        }
+        events.push_back(e)
+    }
+    pub fn pop_app_mouse_event(&self) -> Option<MouseEvent> {
+        self.app_mouse_events.lock().pop_front()
+    }
+    /// Forgets the events that no app has taken. What the mouse did
+    /// before an app started is not for that app.
+    pub fn clear_app_mouse_events(&self) {
+        self.app_mouse_events.lock().clear()
+    }
 }
 
 pub async fn input_task() -> Result<()> {
@@ -107,6 +137,7 @@ pub async fn input_task() -> Result<()> {
     loop {
         while let Some(e) = GLOBAL_INPUT_MANAGER.pop_mouse_event() {
             *GLOBAL_INPUT_MANAGER.current_mouse_state.lock() = e;
+            GLOBAL_INPUT_MANAGER.push_app_mouse_event(e);
             cursor_pos = Some((e.position.x, e.position.y));
         }
         // Draw the cursor when the mouse has moved, and also when
