@@ -1,5 +1,8 @@
+extern crate alloc;
+
 use crate::result::Result;
 use crate::slice::Sliceable;
+use alloc::vec::Vec;
 use core::mem::size_of;
 
 // [elf64_1_5_2] Table 6. Object File Types, e_type
@@ -78,6 +81,60 @@ impl Elf64Header {
     }
     pub fn entry(&self) -> u64 {
         self.entry
+    }
+}
+
+// [elf64_1_5_2] Table 16. Segment Types, p_type
+pub const PT_LOAD: u32 = 1;
+pub const PT_DYNAMIC: u32 = 2;
+
+// [elf64_1_5_2] Table 17. Segment Attributes, p_flags
+pub const PF_X: u32 = 0x1;
+pub const PF_W: u32 = 0x2;
+pub const PF_R: u32 = 0x4;
+
+// [elf64_1_5_2] Figure 6. ELF-64 Program Header Table Entry
+#[repr(packed)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Elf64ProgramHeader {
+    pub segment_type: u32, // p_type
+    pub flags: u32,        // p_flags
+    pub offset: u64,       // p_offset
+    pub vaddr: u64,        // p_vaddr
+    pub paddr: u64,        // p_paddr
+    pub file_size: u64,    // p_filesz
+    pub mem_size: u64,     // p_memsz
+    pub align: u64,        // p_align
+}
+const _: () = assert!(size_of::<Elf64ProgramHeader>() == 56);
+unsafe impl Sliceable for Elf64ProgramHeader {}
+
+// Returns `size` bytes of `data` from `offset`, or None when `data` does not
+// hold all of them.
+fn sub_slice(data: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
+    let start = offset as usize;
+    let end = start.checked_add(size as usize)?;
+    data.get(start..end)
+}
+
+impl Elf64Header {
+    // Copies the entries of the program header table out of the file. The
+    // header says where the table is, how large an entry is, and how many
+    // entries there are.
+    pub fn program_headers(
+        &self,
+        file: &[u8],
+    ) -> Result<Vec<Elf64ProgramHeader>> {
+        const ENTRY_SIZE: usize = size_of::<Elf64ProgramHeader>();
+        if self.program_header_entry_size as usize != ENTRY_SIZE {
+            return Err("ELF: unexpected size of a program header");
+        }
+        let size = self.num_of_program_headers as usize * ENTRY_SIZE;
+        sub_slice(file, self.program_header_offset, size as u64)
+            .ok_or("ELF: program header table is out of the file")?
+            .chunks_exact(ENTRY_SIZE)
+            .map(Elf64ProgramHeader::copy_from_slice)
+            .collect()
     }
 }
 
@@ -175,5 +232,107 @@ mod tests {
         assert_eq!(parse_with_byte(6, 2), Err("ELF: unknown version"));
         // EM_386
         assert_eq!(parse_with_byte(18, 3), Err("ELF: not for x86-64"));
+    }
+
+    // FILE_HEADER and the program header table that it points to, as
+    // `readelf -l` shows it: a segment of code, a segment of data, and the
+    // dynamic table, which is a part of the segment of data.
+    fn tiny_elf() -> Vec<u8> {
+        #[rustfmt::skip]
+        const PROGRAM_HEADERS: [u8; 168] = [
+            0x01, 0x00, 0x00, 0x00, // p_type = PT_LOAD
+            0x05, 0x00, 0x00, 0x00, // p_flags = PF_R | PF_X
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_offset
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_vaddr
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_paddr
+            0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_filesz
+            0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_memsz
+            0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_align
+            0x01, 0x00, 0x00, 0x00, // p_type = PT_LOAD
+            0x06, 0x00, 0x00, 0x00, // p_flags = PF_R | PF_W
+            0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_offset
+            0x10, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_vaddr
+            0x10, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_paddr
+            0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_filesz
+            0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_memsz
+            0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_align
+            0x02, 0x00, 0x00, 0x00, // p_type = PT_DYNAMIC
+            0x06, 0x00, 0x00, 0x00, // p_flags = PF_R | PF_W
+            0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_offset
+            0x20, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_vaddr
+            0x20, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_paddr
+            0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_filesz
+            0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_memsz
+            0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // p_align
+        ];
+        [&FILE_HEADER[..], &PROGRAM_HEADERS].concat()
+    }
+
+    #[test_case]
+    fn program_headers_reads_every_entry_of_the_table() {
+        let file = tiny_elf();
+        let header = Elf64Header::parse(&file).unwrap();
+        assert_eq!(
+            header.program_headers(&file),
+            Ok(alloc::vec![
+                Elf64ProgramHeader {
+                    segment_type: PT_LOAD,
+                    flags: PF_R | PF_X,
+                    offset: 0,
+                    vaddr: 0,
+                    paddr: 0,
+                    file_size: 0x110,
+                    mem_size: 0x110,
+                    align: 0x1000,
+                },
+                Elf64ProgramHeader {
+                    segment_type: PT_LOAD,
+                    flags: PF_R | PF_W,
+                    offset: 0x110,
+                    vaddr: 0x1110,
+                    paddr: 0x1110,
+                    file_size: 0x50,
+                    mem_size: 0x60,
+                    align: 0x1000,
+                },
+                Elf64ProgramHeader {
+                    segment_type: PT_DYNAMIC,
+                    flags: PF_R | PF_W,
+                    offset: 0x120,
+                    vaddr: 0x1120,
+                    paddr: 0x1120,
+                    file_size: 0x40,
+                    mem_size: 0x40,
+                    align: 8,
+                },
+            ])
+        );
+    }
+
+    #[test_case]
+    fn program_headers_rejects_a_table_that_the_file_does_not_hold() {
+        let file = tiny_elf();
+        let mut header = Elf64Header::parse(&file).unwrap();
+        // The table of three entries ends one byte after this.
+        assert_eq!(
+            header.program_headers(&file[..64 + 56 * 3 - 1]),
+            Err("ELF: program header table is out of the file")
+        );
+        header.program_header_offset = u64::MAX;
+        assert_eq!(
+            header.program_headers(&file),
+            Err("ELF: program header table is out of the file")
+        );
+    }
+
+    #[test_case]
+    fn program_headers_rejects_an_entry_size_other_than_56() {
+        let file = tiny_elf();
+        let mut header = Elf64Header::parse(&file).unwrap();
+        header.program_header_entry_size = 64;
+        assert_eq!(
+            header.program_headers(&file),
+            Err("ELF: unexpected size of a program header")
+        );
     }
 }
