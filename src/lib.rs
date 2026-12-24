@@ -19,6 +19,7 @@ pub mod checksum;
 pub mod cui;
 pub mod dhcp;
 pub mod dns;
+pub mod elf;
 pub mod eth;
 pub mod executor;
 pub mod font;
