@@ -38,6 +38,7 @@ use crate::println;
 use crate::result::Result;
 use crate::tablet::set_debug_mouse;
 use crate::warn;
+use crate::x86::AppExit;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -545,11 +546,12 @@ fn run_app(file: &[u8]) -> Result<()> {
     let app = LoadedApp::load(file)?;
     let (start, end) = app.image_range();
     info!("app: loaded at {start:#X}..{end:#X}");
-    info!("app: calling the entry point at {:#X}", app.entry());
-    // SAFETY: Nothing makes this safe yet. The app is trusted not to
-    // break the OS.
-    let code = unsafe { app.call() };
-    println!("app: returned {code}");
+    info!("app: starting in ring 3 at {:#X}", app.entry());
+    match app.run()? {
+        AppExit::Exception(n) => {
+            println!("app: stopped by the exception {n}")
+        }
+    }
     Ok(())
 }
 
