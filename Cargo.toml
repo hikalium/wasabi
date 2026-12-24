@@ -38,3 +38,9 @@ harness = false
 [[test]]
 name = "mouse"
 harness = false
+
+# In-OS integration test: starts the paint app, moves the mouse of QEMU
+# over QMP, and reads back the pixels that the app has drawn.
+[[test]]
+name = "app_paint"
+harness = false
