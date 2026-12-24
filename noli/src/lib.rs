@@ -3,6 +3,7 @@
 #![no_std]
 
 pub mod allocator;
+pub mod args;
 pub mod error;
 pub mod prelude;
 pub mod print;
