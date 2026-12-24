@@ -5,6 +5,9 @@ version = 3
 [[package]]
 name = "draw"
 version = "0.1.0"
+dependencies = [
+ "noli",
+]
 
 [[package]]
 name = "hacked"
@@ -13,14 +16,27 @@ version = "0.1.0"
 [[package]]
 name = "hello0"
 version = "0.1.0"
+dependencies = [
+ "noli",
+]
+
+[[package]]
+name = "noli"
+version = "0.1.0"
 
 [[package]]
 name = "paint"
 version = "0.1.0"
+dependencies = [
+ "noli",
+]
 
 [[package]]
 name = "readkey"
 version = "0.1.0"
+dependencies = [
+ "noli",
+]
 
 [[package]]
 name = "retcode"
