@@ -81,6 +81,15 @@ async fn net_apps_test() -> Result<()> {
         // The OS knows that a name that ends with ".invalid" does not
         // exist, and asks no DNS server about it.
         (&["dig", "wasabi.invalid"], 1),
+        // scripts/launch_qemu.sh hands every connection to
+        // 10.0.2.100:80 to tools/http_test_server, which has a page
+        // at /hello and answers anything else with the status 404.
+        (&["httpget", "10.0.2.100", "80", "/hello"], 0),
+        (&["httpget", "10.0.2.100", "80", "/nowhere"], 1),
+        // The second connection above shows that the socket of the
+        // OS is free again after an app has ended. Port 1 of the
+        // machine that runs QEMU refuses the connection.
+        (&["httpget", "10.0.2.2", "1"], 1),
     ] {
         match run_app(args).await {
             Ok(c) if c == code => {
