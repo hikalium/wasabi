@@ -3,8 +3,6 @@ extern crate alloc;
 use core::time::Duration;
 
 use crate::executor::sleep;
-use crate::graphics::draw_point;
-use crate::gui::GLOBAL_VRAM;
 use crate::mutex::Mutex;
 use crate::result::Result;
 use alloc::collections::VecDeque;
@@ -86,12 +84,6 @@ impl InputManager {
 pub async fn input_task() -> Result<()> {
     loop {
         if let Some(e) = GLOBAL_INPUT_MANAGER.pop_mouse_event() {
-            let _ = draw_point(
-                &mut *GLOBAL_VRAM.lock(),
-                0x00ff00,
-                e.position.x,
-                e.position.y,
-            );
             *GLOBAL_INPUT_MANAGER.current_mouse_state.lock() = e;
         }
         sleep(Duration::from_millis(10)).await;
