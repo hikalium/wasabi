@@ -5,6 +5,8 @@ use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
 use crate::result::Result;
 use crate::x86::round_up_to_multiple_of_page_size;
+use crate::x86::set_page_attr;
+use crate::x86::PageAttr;
 use crate::x86::PAGE_SIZE;
 use alloc::alloc::alloc_zeroed;
 use alloc::alloc::dealloc;
@@ -14,7 +16,9 @@ use core::mem::transmute;
 use core::slice;
 
 /// Memory for an app: whole pages that are filled with zeros first,
-/// and go back to the OS on drop.
+/// and go back to the OS on drop. Code in ring 3 can read and write
+/// them. They are whole pages because the page table decides that
+/// page by page, and nothing of the OS may share a page with an app.
 pub struct AppPages {
     ptr: *mut u8,
     layout: Layout,
@@ -29,7 +33,9 @@ impl AppPages {
         if ptr.is_null() {
             return Err("AppPages: out of memory");
         }
-        Ok(Self { ptr, layout })
+        let pages = Self { ptr, layout };
+        set_page_attr(pages.start(), pages.end(), PageAttr::ReadWriteUser);
+        Ok(pages)
     }
     pub fn start(&self) -> u64 {
         self.ptr as u64
@@ -46,6 +52,7 @@ impl AppPages {
 }
 impl Drop for AppPages {
     fn drop(&mut self) {
+        set_page_attr(self.start(), self.end(), PageAttr::ReadWriteKernel);
         unsafe { dealloc(self.ptr, self.layout) }
     }
 }
@@ -150,6 +157,7 @@ mod tests {
     use crate::elf::PT_DYNAMIC;
     use crate::elf::PT_LOAD;
     use crate::fs::find_root_file;
+    use crate::x86::is_user_range;
     use alloc::vec::Vec;
 
     // Where the only segment of the file below asks to be put.
@@ -216,6 +224,24 @@ mod tests {
         (f, VADDR + code_offset)
     }
 
+    #[test_case]
+    fn only_app_pages_are_for_ring3() {
+        static OS_DATA: u8 = 0;
+        let os_data = core::ptr::addr_of!(OS_DATA) as u64;
+        assert!(!is_user_range(os_data, 1));
+        let pages = AppPages::alloc(PAGE_SIZE + 1).expect("alloc failed");
+        let (start, end) = (pages.start(), pages.end());
+        // Rounded up to whole pages
+        assert_eq!(end - start, 2 * PAGE_SIZE as u64);
+        assert!(is_user_range(start, end - start));
+        // The pages around them stay with the OS.
+        assert!(!is_user_range(start - 1, 1));
+        assert!(!is_user_range(end, 1));
+        assert!(!is_user_range(start, end - start + 1));
+        assert!(!is_user_range(u64::MAX, 2));
+        drop(pages);
+        assert!(!is_user_range(start, 1));
+    }
     #[test_case]
     fn loaded_app_runs_and_returns() {
         // mov rax, -42; ret
