@@ -12,8 +12,11 @@ use crate::nic;
 use crate::nic::PingPending;
 use crate::result::Result;
 use crate::slice::Sliceable;
+use crate::tcp::TcpSocketState;
+use crate::tcp::TCP_CLIENT_SOCKET;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::iter::from_fn;
 use core::time::Duration;
 
 /// ICMP echo payload length (bytes) used by [`ping_once_result`].
@@ -169,6 +172,98 @@ pub async fn lookup_host(host: &str) -> Result<Vec<IpV4Addr>> {
     getaddrinfo(host, default_dns_server()).await
 }
 
+// How long tcp_connect(), tcp_write() and tcp_read() wait for the peer
+// before they give up.
+const TCP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Open a TCP connection from the client socket to `port` of `addr`,
+/// and return once it is established. The socket carries one
+/// connection at a time, so this fails while another one is open.
+pub async fn tcp_connect(addr: IpV4Addr, port: u16) -> Result<()> {
+    let sock = &TCP_CLIENT_SOCKET;
+    let our_mac = nic::our_mac().ok_or("NCM not ready (no MAC)")?;
+    if !nic::has_ip() {
+        return Err("no IP yet (waiting for DHCP)");
+    }
+    let peer_mac = next_hop_mac(our_mac, addr).await?;
+    let syn = sock.connect(
+        our_mac,
+        nic::our_ip(),
+        peer_mac,
+        addr,
+        port,
+        global_timestamp(),
+    )?;
+    nic::enqueue_tx_frame(syn);
+    let deadline = global_timestamp() + TCP_TIMEOUT;
+    while sock.state() == TcpSocketState::SynSent {
+        if global_timestamp() >= deadline {
+            sock.abort();
+            return Err("TCP: timeout while connecting");
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    if sock.state() != TcpSocketState::Established {
+        return Err("TCP: the peer refused the connection");
+    }
+    Ok(())
+}
+
+/// Send `data` over the connection of the client socket. Returns its
+/// length once the peer has acknowledged every byte, or the
+/// connection has ended. Until then the bytes are in the socket, and
+/// would be lost if the caller gave up the connection right away.
+pub async fn tcp_write(data: &[u8]) -> Result<usize> {
+    let sock = &TCP_CLIENT_SOCKET;
+    if sock.state() != TcpSocketState::Established {
+        return Err("TCP: not connected");
+    }
+    sock.push_tx_bytes(data);
+    let deadline = global_timestamp() + TCP_TIMEOUT;
+    while sock.state() == TcpSocketState::Established && sock.tx_pending() > 0 {
+        if global_timestamp() >= deadline {
+            sock.abort();
+            return Err("TCP: timeout while sending");
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    Ok(data.len())
+}
+
+/// Move the bytes that have arrived on the connection of the client
+/// socket into `buf`, and return how many they are. Waits when there
+/// is none yet. Returns 0 when the connection has ended and every
+/// byte has been taken, which is how the end of the data is told.
+pub async fn tcp_read(buf: &mut [u8]) -> Result<usize> {
+    let sock = &TCP_CLIENT_SOCKET;
+    let deadline = global_timestamp() + TCP_TIMEOUT;
+    loop {
+        // Look at the state before taking the bytes: once the socket
+        // is Closed nothing more arrives, so the bytes taken after
+        // that are all the rest.
+        let ended = sock.state() == TcpSocketState::Closed;
+        let mut len = 0;
+        for (dst, byte) in buf.iter_mut().zip(from_fn(|| sock.pop_rx_byte())) {
+            *dst = byte;
+            len += 1;
+        }
+        if len > 0 || ended || buf.is_empty() {
+            return Ok(len);
+        }
+        if global_timestamp() >= deadline {
+            sock.abort();
+            return Err("TCP: timeout while waiting for data");
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Give up the connection of the client socket, if there is one, so
+/// that the next tcp_connect() can start.
+pub fn tcp_abort() {
+    TCP_CLIENT_SOCKET.abort()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +278,18 @@ mod tests {
         // in the unit tests to ask about it.
         assert!(block_on_with_tasks(lookup_host("10.0.2")).is_err());
         assert!(block_on_with_tasks(lookup_host("example.com")).is_err());
+    }
+    #[test_case]
+    fn tcp_functions_tell_that_there_is_no_connection() {
+        // There is no NIC in the unit tests to connect through.
+        let addr = IpV4Addr::new([10, 0, 2, 100]);
+        assert!(block_on_with_tasks(tcp_connect(addr, 80)).is_err());
+        assert!(block_on_with_tasks(tcp_write(b"hello")).is_err());
+        // Nothing has arrived and nothing will: this is the end of
+        // the data, not a reason to wait.
+        let mut buf = [0u8; 4];
+        assert_eq!(block_on_with_tasks(tcp_read(&mut buf)), Ok(0));
+        tcp_abort();
+        assert_eq!(TCP_CLIENT_SOCKET.state(), TcpSocketState::Closed);
     }
 }

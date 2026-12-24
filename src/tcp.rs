@@ -283,6 +283,12 @@ impl TcpSocket {
             inner.send_buffer.extend(data.iter().copied());
         }
     }
+    /// How many bytes are waiting to be sent or to be acknowledged by
+    /// the peer. A sender that must not lose its bytes waits until
+    /// this is 0.
+    pub fn tx_pending(&self) -> usize {
+        self.inner.lock().send_buffer.len()
+    }
     /// Start an active open: remember the peer, move to SynSent and
     /// return the SYN frame to transmit. Like `handle_rx` and `poll_tx`,
     /// this doesn't send anything itself; the caller transmits the
@@ -946,6 +952,8 @@ mod tests {
         assert!(sock
             .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(100))
             .is_none());
+        // The bytes have been sent, but they are pending until the ACK.
+        assert_eq!(sock.tx_pending(), 5);
         // ACK arrives covering the 5 bytes.
         let ack = build_client_segment(
             PEER_MAC,
@@ -961,6 +969,7 @@ mod tests {
             &[],
         );
         sock.handle_rx(&ack, OUR_MAC, OUR_IP, Duration::from_millis(700));
+        assert_eq!(sock.tx_pending(), 0);
         // Past RTO but still within the keepalive window, with nothing
         // unacked: no segment to send.
         assert!(sock
