@@ -6,6 +6,8 @@ use crate::bitmap::bitmap_draw_rect;
 use crate::bitmap::bitmap_draw_string;
 use crate::error::Error;
 use crate::error::Result;
+use crate::font::FONT_HEIGHT;
+use crate::font::FONT_WIDTH;
 use crate::rect::Rect;
 use crate::sheet::Sheet;
 use alloc::string::String;
@@ -17,6 +19,17 @@ const DARKGREY: u32 = 0x5a5a5a;
 const BLACK: u32 = 0x000000;
 
 pub const TITLE_BAR_HEIGHT: i64 = 24;
+
+/// How large the characters of a string are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringSize {
+    /// The size of the font: 8x16 pixels.
+    Medium,
+    /// Two times the size of the font.
+    Large,
+    /// Three times the size of the font.
+    XLarge,
+}
 
 /// A window of an app: a sheet with a title bar at its top. What an
 /// app draws on it comes out on the screen at the next flush.
@@ -111,6 +124,32 @@ impl Window {
         let y0 = Self::sheet_y(y0)?;
         let y1 = Self::sheet_y(y1)?;
         bitmap_draw_line(self.sheet.bitmap(), color, x0, y0, x1, y1)
+    }
+    /// Draws `s` on one line from (x, y) to the right, with a line
+    /// under it when `underline` is true.
+    pub fn draw_string(
+        &mut self,
+        color: u32,
+        x: i64,
+        y: i64,
+        s: &str,
+        size: StringSize,
+        underline: bool,
+    ) -> Result<()> {
+        let scale = match size {
+            StringSize::Medium => 1,
+            StringSize::Large => 2,
+            StringSize::XLarge => 3,
+        };
+        let y = Self::sheet_y(y)?;
+        let bitmap = self.sheet.bitmap();
+        bitmap_draw_string(bitmap, color, x, y, s, scale)?;
+        if underline {
+            let width = s.chars().count() as i64 * FONT_WIDTH * scale;
+            let y = y + FONT_HEIGHT * scale;
+            bitmap_draw_line(bitmap, color, x, y, x + width, y)?;
+        }
+        Ok(())
     }
 }
 
@@ -264,5 +303,84 @@ mod tests {
         assert_eq!(window.draw_line(7, 0, 0, 10, 36), out_of_range);
         // The title bar and the area under it are as they were.
         assert_eq!(window.sheet, new_window().sheet);
+    }
+    #[test]
+    fn draw_string_draws_in_the_size() {
+        let sizes = [
+            (StringSize::Medium, 1),
+            (StringSize::Large, 2),
+            (StringSize::XLarge, 3),
+        ];
+        for (size, scale) in sizes {
+            let mut window =
+                Window::new("".to_string(), GREEN, 0, 0, 100, 100).unwrap();
+            let mut expected = BitmapBuffer::new(100, 100 - TITLE_BAR_HEIGHT);
+            bitmap_draw_rect(&mut expected, GREEN, 0, 0, 100, 76).unwrap();
+            assert_eq!(window.draw_string(7, 2, 1, "Hi", size, false), Ok(()));
+            bitmap_draw_string(&mut expected, 7, 2, 1, "Hi", scale).unwrap();
+            assert_area_eq(&mut window, 0, TITLE_BAR_HEIGHT, &expected);
+        }
+    }
+    #[test]
+    fn underline_is_right_under_the_characters() {
+        let sizes = [
+            (StringSize::Medium, 1),
+            (StringSize::Large, 2),
+            (StringSize::XLarge, 3),
+        ];
+        for (size, scale) in sizes {
+            let mut window =
+                Window::new("".to_string(), GREEN, 0, 0, 100, 100).unwrap();
+            let mut expected = BitmapBuffer::new(100, 100 - TITLE_BAR_HEIGHT);
+            bitmap_draw_rect(&mut expected, GREEN, 0, 0, 100, 76).unwrap();
+            assert_eq!(window.draw_string(7, 2, 1, "Hi", size, true), Ok(()));
+            bitmap_draw_string(&mut expected, 7, 2, 1, "Hi", scale).unwrap();
+            let y = 1 + FONT_HEIGHT * scale;
+            let right = 2 + FONT_WIDTH * 2 * scale;
+            bitmap_draw_line(&mut expected, 7, 2, y, right, y).unwrap();
+            assert_area_eq(&mut window, 0, TITLE_BAR_HEIGHT, &expected);
+        }
+    }
+    #[test]
+    fn draw_string_out_of_the_area_under_the_title_bar_is_an_error() {
+        let mut window = new_window();
+        let size = StringSize::Medium;
+        for (x, y) in [(0, -1), (-1, 0), (93, 0), (0, 21)] {
+            assert_eq!(
+                window.draw_string(7, x, y, "a", size, false),
+                Err(Error::GraphicsOutOfRange),
+                "({x}, {y})"
+            );
+        }
+        // The title bar and the area under it are as they were.
+        assert_eq!(window.sheet, new_window().sheet);
+    }
+    #[test]
+    fn toolbar_of_the_browser_can_be_drawn() {
+        // What saba, the browser of the book on browsers, draws first.
+        const WIDTH: i64 = 600;
+        const TOOLBAR_HEIGHT: i64 = 26;
+        const ADDRESSBAR_HEIGHT: i64 = 20;
+        const LIGHTGREY: u32 = 0xd3d3d3;
+        let mut window =
+            Window::new("saba".to_string(), WHITE, 30, 50, WIDTH, 400).unwrap();
+        let w = &mut window;
+        let size = StringSize::Medium;
+        assert_eq!(w.fill_rect(LIGHTGREY, 0, 0, WIDTH, TOOLBAR_HEIGHT), Ok(()));
+        assert_eq!(w.draw_line(GREY, 0, 26, WIDTH - 1, 26), Ok(()));
+        assert_eq!(w.draw_line(DARKGREY, 0, 27, WIDTH - 1, 27), Ok(()));
+        assert_eq!(w.draw_string(BLACK, 5, 5, "Address:", size, false), Ok(()));
+        assert_eq!(
+            w.fill_rect(WHITE, 70, 2, WIDTH - 74, 2 + ADDRESSBAR_HEIGHT),
+            Ok(())
+        );
+        assert_eq!(w.draw_line(GREY, 70, 2, WIDTH - 4, 2), Ok(()));
+        assert_eq!(w.draw_line(GREY, 70, 2, 70, 2 + ADDRESSBAR_HEIGHT), Ok(()));
+        assert_eq!(w.draw_line(BLACK, 71, 3, WIDTH - 5, 3), Ok(()));
+        assert_eq!(w.draw_line(GREY, 71, 3, 71, 1 + ADDRESSBAR_HEIGHT), Ok(()));
+        assert_eq!(pixel_at(w, 0, TITLE_BAR_HEIGHT), Some(LIGHTGREY));
+        assert_eq!(pixel_at(w, 70, TITLE_BAR_HEIGHT + 2), Some(GREY));
+        assert_eq!(pixel_at(w, 72, TITLE_BAR_HEIGHT + 4), Some(WHITE));
+        assert_eq!(pixel_at(w, 0, TITLE_BAR_HEIGHT + 28), Some(WHITE));
     }
 }
