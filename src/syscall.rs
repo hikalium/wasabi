@@ -21,6 +21,7 @@ use core::str;
 pub const SYSCALL_EXIT: u64 = 0;
 pub const SYSCALL_PRINT: u64 = 1;
 pub const SYSCALL_DRAW_POINT: u64 = 2;
+pub const SYSCALL_NOOP: u64 = 3;
 pub const SYSCALL_READ_KEY: u64 = 4;
 pub const SYSCALL_GET_MOUSE_EVENT: u64 = 5;
 
@@ -65,6 +66,13 @@ fn sys_draw_point(args: &[u64; 5]) -> Result<u64> {
     Ok(draw_point(&mut *screen, color, x, y).is_err() as u64)
 }
 
+/// Does nothing and returns 0. An app can tell with this whether a
+/// system call gets to the OS and back, and how long that takes,
+/// without anything else happening.
+fn sys_noop(_args: &[u64; 5]) -> Result<u64> {
+    Ok(0)
+}
+
 /// Returns a character that was typed, or 0 when there is none yet.
 /// An app that waits for a key calls this again and again, so the
 /// app gives the CPU to the OS here: the tasks of the OS, which read
@@ -105,6 +113,7 @@ pub fn handle_syscall(op: u64, args: &[u64; 5]) -> u64 {
         SYSCALL_EXIT => sys_exit(args),
         SYSCALL_PRINT => sys_print(args),
         SYSCALL_DRAW_POINT => sys_draw_point(args),
+        SYSCALL_NOOP => sys_noop(args),
         SYSCALL_READ_KEY => sys_read_key(args),
         SYSCALL_GET_MOUSE_EVENT => sys_get_mouse_event(args),
         _ => Err("No such system call"),
@@ -122,6 +131,12 @@ mod tests {
     use crate::input::MouseButtonState;
     use crate::input::PointerPosition;
 
+    #[test_case]
+    fn noop_returns_zero_and_unknown_numbers_fail() {
+        assert_eq!(handle_syscall(SYSCALL_NOOP, &[0; 5]), 0);
+        assert_eq!(handle_syscall(SYSCALL_NOOP, &[u64::MAX; 5]), 0);
+        assert_eq!(handle_syscall(0xffff, &[0; 5]), FAILED);
+    }
     #[test_case]
     fn get_mouse_event_gives_every_press_and_release_in_order() {
         let pages = AppPages::alloc(1).expect("alloc failed");
