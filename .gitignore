@@ -3,3 +3,5 @@
 /log
 /generated
 /app/target
+/noli/target
+/noli/Cargo.lock
