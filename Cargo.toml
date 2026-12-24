@@ -56,3 +56,9 @@ harness = false
 [[test]]
 name = "app_bitmap"
 harness = false
+
+# In-OS integration test: runs the window app and checks what it drew
+# on the screen.
+[[test]]
+name = "window_app"
+harness = false
