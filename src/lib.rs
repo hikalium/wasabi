@@ -49,6 +49,7 @@ pub mod range;
 pub mod result;
 pub mod serial;
 pub mod slice;
+pub mod syscall;
 pub mod tablet;
 pub mod tcp;
 pub mod udp;
@@ -72,6 +73,7 @@ fn efi_main(
     // The tests of the code for apps change the attributes of pages,
     // which works only on the page table that the OS has made.
     let _descriptor_tables = x86::init_exceptions();
+    x86::init_syscall();
     init::init_paging(&memory_map);
     run_unit_tests()
 }

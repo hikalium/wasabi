@@ -6,6 +6,7 @@ use crate::mmio::IoBox;
 use crate::mmio::Mmio;
 use crate::mutex::Mutex;
 use crate::result::Result;
+use crate::syscall::handle_syscall;
 use alloc::boxed::Box;
 use core::arch::asm;
 use core::arch::global_asm;
@@ -1045,6 +1046,8 @@ const _: () = assert!(size_of::<TaskStateSegment64Descriptor>() == 16);
 pub enum AppExit {
     /// The CPU raised the exception with this number in the app.
     Exception(usize),
+    /// The app asked to end with this code.
+    Exited(i64),
 }
 static APP_EXIT: Mutex<Option<AppExit>> = Mutex::new(None);
 // RSP of the OS while an app runs. 0 means that no app is running.
@@ -1148,10 +1151,109 @@ pub unsafe fn run_in_user_mode(entry: u64, stack_top: u64) -> Result<AppExit> {
 
 /// Stops the app that is running, and makes run_in_user_mode return
 /// `reason`. Call this in ring 0 while the app is stopped at an
-/// exception.
-fn leave_user_mode(reason: AppExit) -> ! {
+/// exception or a system call. It does not return, so the caller must
+/// not hold a lock or anything else that has to be dropped.
+pub fn leave_user_mode(reason: AppExit) -> ! {
     *APP_EXIT.lock() = Some(reason);
     unsafe { asm_leave_user_mode() }
+}
+
+/// The registers of the app at a SYSCALL, in the order that
+/// asm_syscall_entry pushes them.
+#[repr(C)]
+pub struct SyscallContext {
+    fpu: FPUContenxt,
+    pub rax: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    rip: u64,
+    rflags: u64,
+    rsp: u64,
+}
+const _: () = assert!(size_of::<SyscallContext>() == 512 + 10 * 8);
+// RSP of the app, kept here only while the stack is being switched.
+static mut APP_RSP: u64 = 0;
+
+global_asm!(
+    r#"
+// SYSCALL in ring 3 jumps here, in ring 0. It has put RIP of the app
+// into RCX and RFLAGS into R11, and has masked the interrupts.
+.global asm_syscall_entry
+asm_syscall_entry:
+    // RSP is still that of the app. Switch to the stack of the OS,
+    // right below what asm_enter_user_mode has pushed.
+    mov [rip + {app_rsp}], rsp
+    mov rsp, [rip + {os_rsp}]
+    push qword ptr [rip + {app_rsp}]
+    push r11 // RFLAGS
+    push rcx // RIP
+    // An app expects that a system call changes RAX, RCX and R11 only.
+    // The Rust code below keeps RBX, RBP and R12-R15, so save the rest.
+    push r10
+    push r9
+    push r8
+    push rdi
+    push rsi
+    push rdx
+    push rax
+    sub rsp, 512
+    fxsave64 [rsp]
+    // 1st parameter: pointer to the saved registers
+    mov rdi, rsp
+    call syscall_entry
+    fxrstor64 [rsp]
+    add rsp, 512
+    pop rax
+    pop rdx
+    pop rsi
+    pop rdi
+    pop r8
+    pop r9
+    pop r10
+    pop rcx
+    pop r11
+    pop rsp
+    // SYSRETQ goes back to ring 3: RIP from RCX and RFLAGS from R11.
+    sysretq
+"#,
+    os_rsp = sym OS_RSP,
+    app_rsp = sym APP_RSP,
+);
+extern "sysv64" {
+    fn asm_syscall_entry();
+}
+
+#[no_mangle]
+extern "sysv64" fn syscall_entry(ctx: &mut SyscallContext) {
+    let args = [ctx.rsi, ctx.rdi, ctx.r8, ctx.r9, ctx.r10];
+    ctx.rax = handle_syscall(ctx.rdx, &args);
+}
+
+/// Makes the SYSCALL instruction usable, with asm_syscall_entry as
+/// the place it jumps to.
+pub fn init_syscall() {
+    // SYSCALL takes CS from bits 47:32 of STAR, and SS is the entry
+    // next to it. SYSRET to 64-bit code takes SS from the entry next
+    // to bits 63:48, and CS from the one after that. Its RPL becomes 3
+    // whatever is written here.
+    let star = (KERNEL_CS as u64) << 32 | ((USER32_CS & !3) as u64) << 48;
+    const RFLAGS_IF: u64 = 1 << 9;
+    const EFER_SCE: u64 = 1 << 0;
+    // SAFETY: These are the values that the GDT and asm_syscall_entry
+    // are made for.
+    unsafe {
+        write_msr(msr::MSR_STAR, star);
+        write_msr(msr::MSR_LSTAR, asm_syscall_entry as *const () as u64);
+        // The bits set here are cleared in RFLAGS on SYSCALL: no
+        // interrupt comes while the stack is being switched.
+        write_msr(msr::MSR_FMASK, RFLAGS_IF);
+        // SYSCALL is an undefined instruction until SCE is set.
+        write_msr(msr::MSR_EFER, read_msr(msr::MSR_EFER) | EFER_SCE);
+    }
 }
 
 pub fn trigger_debug_interrupt() {
