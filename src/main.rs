@@ -64,6 +64,9 @@ fn os_main(image_handle: EfiHandle, efi_system_table: &EfiSystemTable) -> ! {
     init_pci(acpi);
     let serial_task = async {
         let sp = SerialPort::default();
+        // The firmware may leave the FIFOs of the port disabled.
+        // Then only one received byte can wait to be read.
+        sp.enable_fifo();
         if let Err(e) = sp.loopback_test() {
             error!("{e:?}");
             return Err("serial: loopback test failed");
