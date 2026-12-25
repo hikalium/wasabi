@@ -256,15 +256,41 @@ impl<'a, L, R> Future for Select2<'a, L, R> {
     }
 }
 
+/// Waits for `future` until `deadline` is done. Returns None when
+/// `future` is not done by then.
+///
+/// What `future` waits for is often handed over by another task, as
+/// the events of the xHC are. While some task keeps the CPU for long,
+/// the other tasks do not run, so `deadline` can pass before a result
+/// that has already arrived is handed over. To tell this from a real
+/// timeout, every other task gets one more turn after `deadline`, and
+/// then `future` is checked for the last time.
+async fn wait_with_deadline<T>(
+    future: impl Future<Output = Result<T>>,
+    deadline: impl Future<Output = ()>,
+) -> Option<Result<T>> {
+    let mut future = pin!(future);
+    let deadline = pin!(deadline);
+    if let Select2Result::LeftReady(l) =
+        Select2::new(future.as_mut(), deadline).await
+    {
+        return Some(l);
+    }
+    yield_execution().await;
+    match check_if_ready(future).await {
+        ControlFlow::Break(l) => Some(l),
+        ControlFlow::Continue(_) => None,
+    }
+}
+
 pub async fn with_timeout<T>(
     duration: Duration,
     future: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let future = pin!(future);
-    let tf = pin!(TimeoutFuture::new(duration));
-    match Select2::new(future, tf).await {
-        Select2Result::LeftReady(l) => l,
-        Select2Result::RightReady(_) => {
+    let deadline = TimeoutFuture::new(duration);
+    match wait_with_deadline(future, deadline).await {
+        Some(l) => l,
+        None => {
             error!(
                 "Future at {}:{} is timed out after {:?}",
                 Location::caller().file(),
@@ -284,4 +310,73 @@ pub fn spawn_global(future: impl Future<Output = Result<()>> + 'static) {
 }
 pub fn start_global_executor() -> ! {
     Executor::run(&GLOBAL_EXECUTOR);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+    use core::future::poll_fn;
+
+    // The tests below poll the waiting task by hand, in the order in
+    // which the Executor would poll it among the other tasks. The
+    // flags stand for what the other tasks and the clock do in the
+    // meantime.
+    fn flag_is_set(flag: &Cell<bool>) -> Poll<()> {
+        if flag.get() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+    #[test_case]
+    fn result_handed_over_after_the_deadline_is_not_a_timeout() {
+        let handed_over = Cell::new(false);
+        let deadline_passed = Cell::new(false);
+        let mut waiter = pin!(wait_with_deadline(
+            poll_fn(|_| flag_is_set(&handed_over).map(|_| Ok(42))),
+            poll_fn(|_| flag_is_set(&deadline_passed)),
+        ));
+        let waker = no_op_waker();
+        let mut ctx = Context::from_waker(&waker);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Pending);
+        // Another task keeps the CPU until the deadline has passed.
+        // The result arrives in the meantime, but the task that hands
+        // it over has not run yet when the waiting task is polled.
+        deadline_passed.set(true);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Pending);
+        // Now the other tasks take their turns, and the result is
+        // handed over.
+        handed_over.set(true);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Ready(Some(Ok(42))));
+    }
+    #[test_case]
+    fn no_result_one_turn_after_the_deadline_is_a_timeout() {
+        let deadline_passed = Cell::new(false);
+        let mut waiter = pin!(wait_with_deadline(
+            poll_fn(|_| Poll::<Result<i32>>::Pending),
+            poll_fn(|_| flag_is_set(&deadline_passed)),
+        ));
+        let waker = no_op_waker();
+        let mut ctx = Context::from_waker(&waker);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Pending);
+        deadline_passed.set(true);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Pending);
+        // The other tasks have had their turns, and there is still
+        // no result.
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Ready(None));
+    }
+    #[test_case]
+    fn result_before_the_deadline_is_returned_at_once() {
+        let handed_over = Cell::new(false);
+        let mut waiter = pin!(wait_with_deadline(
+            poll_fn(|_| flag_is_set(&handed_over).map(|_| Ok(42))),
+            poll_fn(|_| Poll::Pending),
+        ));
+        let waker = no_op_waker();
+        let mut ctx = Context::from_waker(&waker);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Pending);
+        handed_over.set(true);
+        assert_eq!(waiter.as_mut().poll(&mut ctx), Poll::Ready(Some(Ok(42))));
+    }
 }
