@@ -9,6 +9,7 @@ use crate::hpet::set_global_hpet;
 use crate::hpet::Hpet;
 use crate::info;
 use crate::pci::Pci;
+use crate::stack::os_stack_guard_page;
 use crate::uefi::exit_from_efi_boot_services;
 use crate::uefi::EfiHandle;
 use crate::uefi::EfiMemoryType;
@@ -59,6 +60,17 @@ pub fn init_paging(memory_map: &MemoryMapHolder) {
     table
         .create_mapping(0, 4096, 0, PageAttr::NotPresent)
         .expect("Failed to unmap page 0");
+    // Unmap the page below the stack of the OS to detect that the
+    // stack is used up
+    let guard_page = os_stack_guard_page();
+    table
+        .create_mapping(
+            guard_page.start,
+            guard_page.end,
+            guard_page.start,
+            PageAttr::NotPresent,
+        )
+        .expect("Failed to unmap the guard page of the stack");
     unsafe {
         write_cr3(Box::into_raw(table));
     }
