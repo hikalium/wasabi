@@ -31,6 +31,15 @@ if [ -x "${BUNDLED_QEMU}" ]; then
   echo "Using bundled QEMU: ${BUNDLED_QEMU}"
 fi
 
+# The network device of the OS is usb-ncm, which only the patched QEMU
+# has. The QEMU that distributions package has usb-net instead, which
+# the OS drives as a CDC ECM device.
+USB_NIC=usb-ncm
+if ! "${QEMU}" -device help 2>/dev/null | grep -q '"usb-ncm"'; then
+  USB_NIC=usb-net
+  echo "This QEMU has no usb-ncm; using usb-net"
+fi
+
 # Attach the simple HTTP server of tests/http_get.rs to the guest network:
 # QEMU runs it for every connection to 10.0.2.100:80. It is a program for
 # the host, so build it with the toolchain its own directory names, not
@@ -78,7 +87,7 @@ fi
   -device usb-kbd \
   -device usb-tablet \
   -netdev "${NETDEV}" \
-  -device usb-ncm,netdev=usbnet0 \
+  -device "${USB_NIC}",netdev=usbnet0 \
   -object filter-dump,id=usbnet0_dump,netdev=usbnet0,file=log/usbnet0.pcap \
   -device isa-debug-exit,iobase=0xf4,iosize=0x01
 RETCODE=$?

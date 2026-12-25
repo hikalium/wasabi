@@ -210,6 +210,32 @@ fn parse_mac_hex_str(s: &str) -> Result<EthernetAddr> {
     Ok(EthernetAddr::new(mac))
 }
 
+/// How a device carries Ethernet frames on its bulk endpoints.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Framing {
+    /// Network Control Model: the frames travel inside NTBs
+    /// ([ncm_1_1] 3.2). This is usb-ncm of the patched QEMU.
+    Ncm,
+    /// Ethernet Control Model: every transfer is one frame, and a short
+    /// packet ends it ([ecm_1_2] 3.3.1). This is the CDC Ethernet
+    /// configuration of usb-net, the device of the QEMU that
+    /// distributions package.
+    Ecm,
+}
+
+// The class, the subclass and the protocol of the Communications
+// interface of each model.
+const NCM_INTERFACE: (u8, u8, u8) = (
+    2,  /* Communications Interface Class [cdc_1_2] 4.2 */
+    13, /* Network Control Model [cdc_1_2] 4.3 */
+    0,
+);
+const ECM_INTERFACE: (u8, u8, u8) = (
+    2, /* Communications Interface Class [cdc_1_2] 4.2 */
+    6, /* Ethernet Control Model [ecm_1_2] 4.2 */
+    0, /* No class specific protocol required [ecm_1_2] 4.3 */
+);
+
 pub struct UsbNcmDriver;
 impl UsbNcmDriver {
     pub async fn request_get_net_address(
@@ -254,6 +280,9 @@ impl UsbNcmDriver {
         mut ring: TransferRing,
         desc: EndpointDescriptor,
     ) -> Result<()> {
+        // usb-net of QEMU answers every poll with a NetworkConnection
+        // notification, so print one only when it differs from the last.
+        let mut last = [0u8; 16];
         loop {
             let buf = vec![0u8; 16];
             let mut buf = Box::into_pin(buf.into_boxed_slice());
@@ -267,7 +296,8 @@ impl UsbNcmDriver {
 
             if let Err(e) = waiter.await.map(|e| e.transfer_result_ok()) {
                 info!("failed: {e:?}");
-            } else {
+            } else if buf[..] != last[..] {
+                last.copy_from_slice(&buf);
                 match buf[1] {
                     0x00 => {
                         info!(
@@ -317,6 +347,7 @@ impl UsbNcmDriver {
         mut bulk_in_ring: TransferRing,
         bulk_in_desc: EndpointDescriptor,
         our_mac: EthernetAddr,
+        framing: Framing,
     ) -> Result<()> {
         info!("NCM: poll_bulk_in loop starting");
         // Cumulative byte counter since task start. Reported when a
@@ -353,33 +384,50 @@ impl UsbNcmDriver {
                 trb_ptr_waiting,
             )
             .await?;
-            if let Err(e) = event.transfer_result_ok() {
-                warn!(
-                    "NCM bulk-in: transfer error {e:?} on TRB \
-                     {trb_ptr_waiting:#x}, bytes_rx={bytes_rx}; \
-                     dropping NTB"
-                );
-                continue;
-            }
-            let nth = match ncm::parse_nth16(&buf) {
-                Ok(nth) => nth,
-                Err(_) => continue,
+            // The event tells how many bytes of the buffer were left
+            // unused.
+            let received = match event.transfer_result_ok() {
+                Ok(remaining) => buf.len().saturating_sub(remaining),
+                Err(e) => {
+                    warn!(
+                        "NCM bulk-in: transfer error {e:?} on TRB \
+                         {trb_ptr_waiting:#x}, bytes_rx={bytes_rx}; \
+                         dropping NTB"
+                    );
+                    continue;
+                }
             };
-            let ntb_len = nth.block_length as usize;
-            if ntb_len > buf.len() {
-                warn!(
-                    "NTB(seq={}): block_length {ntb_len} > buf {}",
-                    nth.sequence,
-                    buf.len()
-                );
-                continue;
-            }
-            bytes_rx = bytes_rx.saturating_add(ntb_len as u64);
+            let frames: Vec<&[u8]> = match framing {
+                Framing::Ncm => {
+                    let nth = match ncm::parse_nth16(&buf) {
+                        Ok(nth) => nth,
+                        Err(_) => continue,
+                    };
+                    let ntb_len = nth.block_length as usize;
+                    if ntb_len > buf.len() {
+                        warn!(
+                            "NTB(seq={}): block_length {ntb_len} > buf {}",
+                            nth.sequence,
+                            buf.len()
+                        );
+                        continue;
+                    }
+                    bytes_rx = bytes_rx.saturating_add(ntb_len as u64);
+                    ncm::iter_ntb16_datagrams(&buf[..ntb_len]).collect()
+                }
+                // [ecm_1_2] 3.3.1: a transfer is one frame. An empty
+                // one comes after a frame whose length is a multiple of
+                // the packet size, and the length check below drops it.
+                Framing::Ecm => {
+                    bytes_rx = bytes_rx.saturating_add(received as u64);
+                    vec![&buf[..received]]
+                }
+            };
 
             // Collect responses first so we don't borrow `buf` across an
             // await (`send_datagram` is async).
             let mut replies: Vec<Vec<u8>> = Vec::new();
-            for frame in ncm::iter_ntb16_datagrams(&buf[..ntb_len]) {
+            for frame in frames {
                 if frame.len() < 14 {
                     continue;
                 }
@@ -576,6 +624,7 @@ impl UsbNcmDriver {
         slot: u8,
         mut bulk_out_ring: TransferRing,
         bulk_out_desc: EndpointDescriptor,
+        framing: Framing,
     ) -> Result<()> {
         info!("NCM: poll_bulk_tx loop starting");
         let mut tx_seq: u16 = 1;
@@ -592,6 +641,7 @@ impl UsbNcmDriver {
                         &bulk_out_desc,
                         &f,
                         tx_seq,
+                        framing,
                     )
                     .await
                     {
@@ -872,9 +922,37 @@ impl UsbNcmDriver {
         desc: &EndpointDescriptor,
         datagram: &[u8],
         seq: u16,
+        framing: Framing,
     ) -> Result<()> {
-        let ntb = ncm::build_ntb16(datagram, seq);
-        let buf = Box::into_pin(ntb.into_boxed_slice());
+        match framing {
+            Framing::Ncm => {
+                let ntb = ncm::build_ntb16(datagram, seq);
+                Self::send_transfer(xhc, slot, ring, desc, ntb).await
+            }
+            Framing::Ecm => {
+                Self::send_transfer(xhc, slot, ring, desc, datagram.to_vec())
+                    .await?;
+                // [ecm_1_2] 3.3.1: a short packet ends a frame. A frame
+                // whose length is a multiple of the packet size ends
+                // with a full packet, so an empty one has to follow it.
+                // [xhci_1_2] 4.9.1: a TD of one TRB with the length 0
+                // makes the xHC send an empty packet.
+                if datagram.len() % desc.max_packet_size as usize == 0 {
+                    Self::send_transfer(xhc, slot, ring, desc, Vec::new())
+                        .await?;
+                }
+                Ok(())
+            }
+        }
+    }
+    async fn send_transfer(
+        xhc: &Rc<Controller>,
+        slot: u8,
+        ring: &mut TransferRing,
+        desc: &EndpointDescriptor,
+        data: Vec<u8>,
+    ) -> Result<()> {
+        let buf = Box::into_pin(data.into_boxed_slice());
         let trb_ptr_waiting = ring.push(NormalTrb::new_out(&buf).into())?;
         xhc.notify_ep(slot, desc.dci())?;
         // Don't push duplicate TRBs on timeout (orphans corrupt the
@@ -929,9 +1007,18 @@ impl UsbNcmDriver {
         ctrl_ep_ring: &mut TransferRing,
         descriptors: &[UsbDescriptor],
     ) -> Result<()> {
-        let (config_desc, _, _) =
-            pick_interface_with_triple(descriptors, (2, 13, 0))
-                .ok_or("No USB NCM Communications interface found")?;
+        let (framing, (config_desc, _, _)) = if let Some(picked) =
+            pick_interface_with_triple(descriptors, NCM_INTERFACE)
+        {
+            (Framing::Ncm, picked)
+        } else {
+            (
+                Framing::Ecm,
+                pick_interface_with_triple(descriptors, ECM_INTERFACE)
+                    .ok_or("No USB NCM or ECM interface found")?,
+            )
+        };
+        info!("NIC: {framing:?}");
         info!("C: {config_desc:?}");
         let desc_under_config =
             descriptors_under_config(descriptors, config_desc.config_value());
@@ -1059,14 +1146,20 @@ impl UsbNcmDriver {
             .remove(&bulk_out_ep_desc.dci())
             .ok_or("ep_ring for bulk out was not populated")?;
 
-        xhc.request_set_config(slot, ctrl_ep_ring, 2).await?;
+        // The NCM interface of usb-ncm is in the configuration 2, and
+        // the ECM interface of usb-net is in the configuration 1.
+        xhc.request_set_config(slot, ctrl_ep_ring, config_desc.config_value())
+            .await?;
         xhc.request_set_interface(slot, ctrl_ep_ring, 0, 0).await?;
         // start operation!
         xhc.request_set_interface(slot, ctrl_ep_ring, 1, 1).await?;
 
-        let ntbparams =
-            Self::request_get_ntb_parameters(xhc, slot, ctrl_ep_ring).await?;
-        info!("ntbparams: {ntbparams:?}");
+        if framing == Framing::Ncm {
+            let ntbparams =
+                Self::request_get_ntb_parameters(xhc, slot, ctrl_ep_ring)
+                    .await?;
+            info!("ntbparams: {ntbparams:?}");
+        }
 
         let our_mac = parse_mac_hex_str(&mac_addr)?;
         *OUR_MAC.lock() = Some(our_mac);
@@ -1084,12 +1177,14 @@ impl UsbNcmDriver {
             bulk_in_ep_ring,
             bulk_in_ep_desc,
             our_mac,
+            framing,
         ));
         spawn_global(Self::poll_bulk_tx(
             xhc.clone(),
             slot,
             bulk_out_ep_ring,
             bulk_out_ep_desc,
+            framing,
         ));
         spawn_global(Self::poll_dhcp(our_mac));
         spawn_global(Self::poll_tcp_tx(our_mac));
@@ -1105,16 +1200,10 @@ impl UsbDeviceDriver for UsbNcmDriver {
         descriptors: &[UsbDescriptor],
         _device_descriptor: &UsbDeviceDescriptor,
     ) -> bool {
-        // Note: QEMU's usb-nic does not have this interface.
-        pick_interface_with_triple(
-            descriptors,
-            (
-                2,  /* Communications Interface Class [cdc_1_2] 4.2 */
-                13, /* Network Control Model [cdc_1_2] 4.3 */
-                0,
-            ),
-        )
-        .is_some()
+        // usb-ncm of the patched QEMU has the first interface, and
+        // usb-net of the QEMU that distributions package has the second.
+        pick_interface_with_triple(descriptors, NCM_INTERFACE).is_some()
+            || pick_interface_with_triple(descriptors, ECM_INTERFACE).is_some()
     }
     fn start(
         &self,
