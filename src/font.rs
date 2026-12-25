@@ -1,5 +1,8 @@
+extern crate alloc;
+
 use core::cmp::Ordering;
 use core::ops::Range;
+use core::ptr::addr_of_mut;
 
 const JP_FONT_SOURCE: &str = include_str!("../third_party/unifont/glyphs.txt");
 
@@ -90,34 +93,64 @@ pub fn lookup_font_16x16(c: char) -> Option<[[char; 16]; 16]> {
 
 pub fn lookup_font_8x16(c: char) -> Option<[[char; 8]; 16]> {
     const FONT_SOURCE: &str = include_str!("./font.txt");
-    static mut FONT_CACHE: Option<[[[char; 8]; 16]; 256]> = None;
-    if let Ok(c) = u8::try_from(c) {
-        let font = unsafe {
-            FONT_CACHE.get_or_insert_with(|| {
-                let mut font = [[['*'; 8]; 16]; 256];
-                let mut fi = FONT_SOURCE.split('\n');
-                while let Some(line) = fi.next() {
-                    if let Some(line) = line.strip_prefix("0x") {
-                        if let Ok(idx) = u8::from_str_radix(line, 16) {
-                            let mut glyph = [['*'; 8]; 16];
-                            for (y, line) in fi.clone().take(16).enumerate() {
-                                for (x, c) in line.chars().enumerate() {
-                                    if let Some(e) = glyph[y].get_mut(x) {
-                                        *e = c;
-                                    }
-                                }
+    // The glyphs of all the 256 characters take 128 KiB. The first
+    // call fills this table in place from the text of the font. A
+    // table that is built in a local variable and moved here would
+    // take more than twice that much of the stack at every call,
+    // whether the table is built in that call or not.
+    static mut FONT_CACHE: [[[char; 8]; 16]; 256] = [[['*'; 8]; 16]; 256];
+    static mut FONT_CACHE_IS_FILLED: bool = false;
+    let c = u8::try_from(c).ok()?;
+    // SAFETY: The OS runs on one CPU, and no interrupt handler prints
+    // while the table is being filled.
+    let font = unsafe { &mut *addr_of_mut!(FONT_CACHE) };
+    if unsafe { !FONT_CACHE_IS_FILLED } {
+        let mut fi = FONT_SOURCE.split('\n');
+        while let Some(line) = fi.next() {
+            if let Some(line) = line.strip_prefix("0x") {
+                if let Ok(idx) = u8::from_str_radix(line, 16) {
+                    let glyph = &mut font[idx as usize];
+                    for (y, line) in fi.clone().take(16).enumerate() {
+                        for (x, c) in line.chars().enumerate() {
+                            if let Some(e) = glyph[y].get_mut(x) {
+                                *e = c;
                             }
-                            font[idx as usize] = glyph;
                         }
                     }
                 }
-                font
-            })
-        };
-        Some(font[c as usize])
-    } else {
-        None
+            }
+        }
+        unsafe { FONT_CACHE_IS_FILLED = true };
     }
+    Some(font[c as usize])
+}
+
+#[test_case]
+fn lookup_font_8x16_uses_little_of_the_stack() {
+    use crate::x86::new_context;
+    use crate::x86::switch_context;
+    use alloc::vec;
+    use core::mem::size_of;
+    // Where each side is stopped
+    static mut MAIN_RSP: u64 = 0;
+    static mut SUB_RSP: u64 = 0;
+    extern "sysv64" fn sub() -> ! {
+        assert!(lookup_font_8x16('A').is_some());
+        unsafe { switch_context(addr_of_mut!(SUB_RSP), MAIN_RSP) };
+        unreachable!("Nothing switches to this stack again")
+    }
+    // Look up a glyph on a stack that is filled with zeros, and see
+    // how much of it has been written.
+    const STACK_SIZE: usize = 1024 * 1024;
+    let mut stack = vec![0u64; STACK_SIZE / size_of::<u64>()];
+    let top = stack.as_mut_ptr_range().end as u64;
+    unsafe {
+        SUB_RSP = new_context(top, sub);
+        switch_context(addr_of_mut!(MAIN_RSP), SUB_RSP);
+    }
+    let unused = stack.iter().take_while(|word| **word == 0).count();
+    let used = STACK_SIZE - unused * size_of::<u64>();
+    assert!(used < 16 * 1024, "used {used} bytes of the stack");
 }
 
 #[test_case]
