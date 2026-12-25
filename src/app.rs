@@ -623,6 +623,8 @@ mod tests {
         assert_eq!(run_print(Some(OS_DATA.as_ptr() as u64), 4), -1);
         assert_eq!(run_print(Some(0), 1), -1);
         assert_eq!(run_print(Some(u64::MAX), 2), -1);
+        // With no byte to print, the pointer may be anything.
+        assert_eq!(run_print(Some(0), 0), 0);
     }
     #[test_case]
     fn args_are_laid_out_with_their_lengths() {
