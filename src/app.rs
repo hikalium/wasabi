@@ -4,17 +4,32 @@ use crate::elf::Elf64Header;
 use crate::elf::ET_DYN;
 use crate::elf::R_X86_64_RELATIVE;
 use crate::result::Result;
+use crate::x86::enter_user_mode;
+use crate::x86::load_kernel_data_segments;
+use crate::x86::new_context;
 use crate::x86::round_up_to_multiple_of_page_size;
-use crate::x86::run_in_user_mode;
 use crate::x86::set_page_attr;
+use crate::x86::set_syscall_stack;
+use crate::x86::switch_context;
 use crate::x86::AppExit;
 use crate::x86::PageAttr;
 use crate::x86::PAGE_SIZE;
 use alloc::alloc::alloc_zeroed;
 use alloc::alloc::dealloc;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::alloc::Layout;
+use core::future::Future;
 use core::mem::size_of;
+use core::pin::Pin;
+use core::ptr::addr_of_mut;
+use core::ptr::null_mut;
 use core::slice;
+use core::sync::atomic::AtomicPtr;
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering::SeqCst;
+use core::task::Context;
+use core::task::Poll;
 
 /// Memory for an app: whole pages that are filled with zeros first,
 /// and go back to the OS on drop. Code in ring 3 can read and write
@@ -59,6 +74,9 @@ impl Drop for AppPages {
 }
 
 const STACK_SIZE: usize = 1024 * 1024;
+// The stack that the OS uses for one app. The system calls of the app
+// run on it.
+const KERNEL_STACK_SIZE: usize = 256 * 1024;
 // An app larger than this in memory is taken as a broken file.
 const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -135,13 +153,127 @@ impl LoadedApp {
     pub fn image_range(&self) -> (u64, u64) {
         (self.image.start(), self.image.end())
     }
-    /// Runs the app in ring 3 from its entry point, and returns why
-    /// it stopped.
+    /// Runs the app in ring 3 from its entry point to its end, and
+    /// returns why it stopped. Nothing else runs in the meantime, so
+    /// this is for an app that does not wait for the tasks of the OS,
+    /// as in the tests. AppTask runs an app next to them.
     pub fn run(&self) -> Result<AppExit> {
+        let mut app = RunningApp::new(self.entry)?;
+        loop {
+            if let Some(exit) = app.resume()? {
+                return Ok(exit);
+            }
+        }
+    }
+}
+
+// The app that runs now. Null while the OS itself runs.
+static CURRENT_APP: AtomicPtr<RunningApp> = AtomicPtr::new(null_mut());
+// RSP of the OS while an app runs: where resume() has stopped.
+static OS_RSP: AtomicU64 = AtomicU64::new(0);
+
+/// An app that has been started: its two stacks, and where it has
+/// stopped. The OS and the app run by turns, each on a stack of its
+/// own, and switch_context() takes the CPU from one to the other.
+pub struct RunningApp {
+    entry: u64,
+    // The app itself runs on this stack, in ring 3.
+    stack: AppPages,
+    // The OS runs on this stack for the app: first to start it, and
+    // then at each of its system calls. Ring 3 has no access to it.
+    kernel_stack: Vec<u64>,
+    // RSP in kernel_stack while the app does not run
+    rsp: u64,
+    exit: Option<AppExit>,
+}
+impl RunningApp {
+    fn new(entry: u64) -> Result<Self> {
         let stack = AppPages::alloc(STACK_SIZE)?;
-        // SAFETY: The entry point and the stack are in the pages
-        // that are given to ring 3, and nothing else is.
-        unsafe { run_in_user_mode(self.entry, stack.end()) }
+        let mut kernel_stack = vec![0u64; KERNEL_STACK_SIZE / size_of::<u64>()];
+        let top = kernel_stack.as_mut_ptr_range().end as u64;
+        // SAFETY: `top` is the end of the memory of kernel_stack.
+        let rsp = unsafe { new_context(top, start_current_app) };
+        Ok(Self {
+            entry,
+            stack,
+            kernel_stack,
+            rsp,
+            exit: None,
+        })
+    }
+    /// Lets the app run until it ends, and returns why it has ended.
+    pub fn resume(&mut self) -> Result<Option<AppExit>> {
+        if self.exit.is_some() {
+            return Ok(self.exit);
+        }
+        let app = self as *mut Self;
+        if CURRENT_APP
+            .compare_exchange(null_mut(), app, SeqCst, SeqCst)
+            .is_err()
+        {
+            return Err("An app is running: only the OS can resume an app");
+        }
+        set_syscall_stack(self.kernel_stack.as_ptr_range().end as u64);
+        // SAFETY: self.rsp is from new_context() or from the last
+        // switch out of this app, and only this function switches
+        // to it. OS_RSP is where the app comes back to.
+        unsafe { switch_context(OS_RSP.as_ptr(), self.rsp) };
+        CURRENT_APP.store(null_mut(), SeqCst);
+        load_kernel_data_segments();
+        Ok(self.exit)
+    }
+}
+
+// The first code that runs on the kernel stack of an app: the place
+// that new_context() has prepared the stack for.
+extern "sysv64" fn start_current_app() -> ! {
+    let app = CURRENT_APP.load(SeqCst);
+    assert!(!app.is_null(), "No app is running");
+    // SAFETY: resume() has put the app here, and does not touch it
+    // until the app switches back. The entry point and the stack are
+    // in the pages that are given to ring 3, and nothing else is.
+    unsafe { enter_user_mode((*app).entry, (*app).stack.end()) }
+}
+
+/// Ends the app that is running, and goes back to the OS: resume()
+/// returns `reason`. Call this while the app is stopped at an
+/// exception or a system call. It does not return, so the caller must
+/// not hold a lock or anything else that has to be dropped.
+pub fn exit_current_app(reason: AppExit) -> ! {
+    let app = CURRENT_APP.load(SeqCst);
+    assert!(!app.is_null(), "No app is running");
+    // SAFETY: The same as in start_current_app(). OS_RSP is where
+    // resume() has stopped.
+    unsafe {
+        (*app).exit = Some(reason);
+        switch_context(addr_of_mut!((*app).rsp), OS_RSP.load(SeqCst));
+    }
+    unreachable!("An app that has ended was resumed")
+}
+
+/// A task that runs an app to its end. Every time the executor polls
+/// it, the app gets the CPU until it ends.
+pub struct AppTask {
+    running: RunningApp,
+    // The memory of the app, which has to stay while it runs
+    _app: LoadedApp,
+}
+impl AppTask {
+    pub fn new(app: LoadedApp) -> Result<Self> {
+        Ok(Self {
+            running: RunningApp::new(app.entry)?,
+            _app: app,
+        })
+    }
+}
+impl Future for AppTask {
+    type Output = Result<AppExit>;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context) -> Poll<Self::Output> {
+        match self.running.resume() {
+            Ok(Some(exit)) => Poll::Ready(Ok(exit)),
+            Ok(None) => Poll::Pending,
+            Err(e) => Poll::Ready(Err(e)),
+        }
     }
 }
 
@@ -153,9 +285,9 @@ mod tests {
     use crate::elf::DT_RELASZ;
     use crate::elf::PT_DYNAMIC;
     use crate::elf::PT_LOAD;
+    use crate::executor::block_on;
     use crate::fs::find_root_file;
     use crate::x86::is_user_range;
-    use alloc::vec::Vec;
 
     // Where the only segment of the file below asks to be put.
     const VADDR: u64 = 0x1000;
@@ -349,6 +481,15 @@ mod tests {
         let file = find_root_file("hello0").expect("hello0 is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
         assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+    }
+    #[test_case]
+    fn app_task_runs_an_app_to_its_end() {
+        let file = find_root_file("retcode").expect("retcode is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        let task = AppTask::new(app).expect("no memory for the stacks");
+        assert_eq!(block_on(task), Ok(AppExit::Exited(-42)));
+        // The OS itself is not an app, so there is nothing to end.
+        assert!(CURRENT_APP.load(SeqCst).is_null());
     }
     #[test_case]
     fn retcode_app_exits_with_its_number() {

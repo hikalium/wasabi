@@ -1,5 +1,6 @@
 extern crate alloc;
 
+use crate::app::exit_current_app;
 use crate::error;
 use crate::info;
 use crate::mmio::IoBox;
@@ -19,7 +20,7 @@ use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::pin::Pin;
-use core::ptr::addr_of;
+use core::ptr::addr_of_mut;
 use core::ptr::read_volatile;
 use core::ptr::write_volatile;
 
@@ -687,7 +688,7 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
         // The lowest two bits of CS are the privilege level of the
         // code that was running. Ring 3 means that an app caused
         // this, so stop the app and let the OS go on.
-        leave_user_mode(AppExit::Exception(index));
+        exit_current_app(AppExit::Exception(index));
     }
     panic!("fatal exception");
 }
@@ -1122,27 +1123,16 @@ pub enum AppExit {
     /// The app asked to end with this code.
     Exited(i64),
 }
-static APP_EXIT: Mutex<Option<AppExit>> = Mutex::new(None);
-// RSP of the OS while an app runs. 0 means that no app is running.
-static mut OS_RSP: u64 = 0;
+// RSP that asm_syscall_entry starts with: the top of the stack that
+// the OS uses for the app that is running.
+static mut SYSCALL_RSP: u64 = 0;
 
 global_asm!(
     r#"
-// fn asm_enter_user_mode(entry: u64, stack: u64)
+// fn asm_enter_user_mode(entry: u64, stack: u64) -> !
 // Starts to run the code at `entry` in ring 3 with RSP = `stack`.
-// Returns when asm_leave_user_mode is run.
 .global asm_enter_user_mode
 asm_enter_user_mode:
-    // Keep what the caller expects to be kept, since the app is free
-    // to change every register.
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    pushfq
-    mov [rip + {os_rsp}], rsp
     mov ax, {user_ds}
     mov ds, ax
     mov es, ax
@@ -1172,63 +1162,46 @@ asm_enter_user_mode:
     xor r14d, r14d
     xor r15d, r15d
     iretq
-
-// Goes back to the OS: asm_enter_user_mode returns to its caller.
-// Jump here in ring 0. The stack at that time is thrown away.
-.global asm_leave_user_mode
-asm_leave_user_mode:
-    mov rsp, [rip + {os_rsp}]
-    mov qword ptr [rip + {os_rsp}], 0
-    mov ax, {kernel_ds}
-    mov ss, ax
-    mov ds, ax
-    mov es, ax
-    mov fs, ax
-    mov gs, ax
-    popfq
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
 "#,
-    os_rsp = sym OS_RSP,
     user_cs = const USER64_CS,
     user_ds = const USER_DS,
-    kernel_ds = const KERNEL_DS,
 );
 extern "sysv64" {
-    fn asm_enter_user_mode(entry: u64, stack: u64);
-    fn asm_leave_user_mode() -> !;
+    fn asm_enter_user_mode(entry: u64, stack: u64) -> !;
 }
 
-/// Runs the code at `entry` in ring 3 on the stack whose top is
-/// `stack_top`, and returns why it stopped. Both must be in pages
-/// that allow user access.
+/// Starts to run the code at `entry` in ring 3 on the stack whose top
+/// is `stack_top`. Both must be in pages that allow user access. This
+/// does not return: what is on the stack of the caller is thrown
+/// away. The OS takes over again at an exception or a system call.
 ///
 /// # Safety
 /// The code at `entry` runs with the lowest privilege, but it still
 /// can do anything that the page table and the system calls allow.
-pub unsafe fn run_in_user_mode(entry: u64, stack_top: u64) -> Result<AppExit> {
-    if unsafe { addr_of!(OS_RSP).read() } != 0 {
-        return Err("Another app is running");
-    }
+/// set_syscall_stack() must have named the stack for its system calls.
+pub unsafe fn enter_user_mode(entry: u64, stack_top: u64) -> ! {
     // A function expects that RSP + 8 is a multiple of 16 when it
     // starts, since a call has pushed the address to return to.
     let stack = (stack_top & !0xf) - 8;
     unsafe { asm_enter_user_mode(entry, stack) }
-    APP_EXIT.lock().take().ok_or("App stopped with no reason")
 }
 
-/// Stops the app that is running, and makes run_in_user_mode return
-/// `reason`. Call this in ring 0 while the app is stopped at an
-/// exception or a system call. It does not return, so the caller must
-/// not hold a lock or anything else that has to be dropped.
-pub fn leave_user_mode(reason: AppExit) -> ! {
-    *APP_EXIT.lock() = Some(reason);
-    unsafe { asm_leave_user_mode() }
+/// Names the stack that the OS uses when the app that runs next makes
+/// a system call. Each app has such a stack of its own.
+pub fn set_syscall_stack(stack_top: u64) {
+    unsafe { addr_of_mut!(SYSCALL_RSP).write(stack_top & !0xf) }
+}
+
+/// Puts the data segment of the OS into the segment registers, after
+/// an app has run with its own.
+pub fn load_kernel_data_segments() {
+    unsafe {
+        write_ss(KERNEL_DS);
+        write_es(KERNEL_DS);
+        write_ds(KERNEL_DS);
+        write_fs(KERNEL_DS);
+        write_gs(KERNEL_DS);
+    }
 }
 
 /// The registers of the app at a SYSCALL, in the order that
@@ -1257,10 +1230,11 @@ global_asm!(
 // into RCX and RFLAGS into R11, and has masked the interrupts.
 .global asm_syscall_entry
 asm_syscall_entry:
-    // RSP is still that of the app. Switch to the stack of the OS,
-    // right below what asm_enter_user_mode has pushed.
+    // RSP is still that of the app. Switch to the stack that the OS
+    // uses for this app. Nothing is left on it while the app runs in
+    // ring 3, so start from its top.
     mov [rip + {app_rsp}], rsp
-    mov rsp, [rip + {os_rsp}]
+    mov rsp, [rip + {syscall_rsp}]
     push qword ptr [rip + {app_rsp}]
     push r11 // RFLAGS
     push rcx // RIP
@@ -1293,7 +1267,7 @@ asm_syscall_entry:
     // SYSRETQ goes back to ring 3: RIP from RCX and RFLAGS from R11.
     sysretq
 "#,
-    os_rsp = sym OS_RSP,
+    syscall_rsp = sym SYSCALL_RSP,
     app_rsp = sym APP_RSP,
 );
 extern "sysv64" {
@@ -1627,7 +1601,6 @@ static BSP_LOCAL_APIC: Mutex<Option<LocalApic>> = Mutex::new(None);
 mod tests {
     use super::*;
     use alloc::vec;
-    use core::ptr::addr_of_mut;
     use core::sync::atomic::AtomicU64;
     use core::sync::atomic::Ordering;
 
