@@ -22,6 +22,7 @@ use wasabi::println;
 use wasabi::qemu::exit_qemu;
 use wasabi::qemu::QemuExitCode;
 use wasabi::serial::SerialPort;
+use wasabi::stack::run_on_os_stack;
 use wasabi::uefi::init_vram;
 use wasabi::uefi::locate_loaded_image_protocol;
 use wasabi::uefi::EfiHandle;
@@ -31,6 +32,11 @@ use wasabi::x86::init_exceptions;
 
 #[no_mangle]
 fn efi_main(image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
+    // This runs on the stack of the firmware, which is small.
+    run_on_os_stack(|| os_main(image_handle, efi_system_table))
+}
+
+fn os_main(image_handle: EfiHandle, efi_system_table: &EfiSystemTable) -> ! {
     println!("Booting WasabiOS...");
     println!("image_handle: {:#018X}", image_handle);
     println!("efi_system_table: {:#p}", efi_system_table);
