@@ -469,6 +469,11 @@ mod tests {
         // ud2: not an instruction. The OS is still fine after the
         // two above.
         assert_eq!(run(&[0x0f, 0x0b]), AppExit::Exception(6));
+
+        // mov dx, 0x3f8; in al, dx: the I/O ports, here the one of
+        // the serial port, are not for ring 3.
+        let code = [0x66, 0xba, 0xf8, 0x03, 0xec];
+        assert_eq!(run(&code), AppExit::Exception(13));
     }
     #[test_case]
     fn app_is_stopped_by_an_exception_that_any_code_can_cause() {

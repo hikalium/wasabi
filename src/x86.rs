@@ -919,7 +919,11 @@ impl TaskStateSegment64 {
             _rsp: [rsp0, 0, 0],
             _ist: ist,
             _reserved1: [0; 5],
-            _io_map_base_addr: 0,
+            // [sdm_vol1] 19.5.2: with this offset at or after the
+            // limit of the TSS, there is no I/O permission bit map,
+            // and every I/O instruction of an app is refused. With 0
+            // the CPU would take the TSS itself as that bit map.
+            _io_map_base_addr: size_of::<TaskStateSegment64Inner>() as u16,
         };
         let this = Self {
             inner: Box::pin(tss64),
@@ -1091,10 +1095,13 @@ struct TaskStateSegment64Descriptor {
 impl TaskStateSegment64Descriptor {
     const fn new(base_addr: u64) -> Self {
         Self {
-            limit_low: size_of::<TaskStateSegment64Inner>() as u16,
+            // The limit is the offset of the last byte, counted in
+            // bytes: the G bit of attr, which would make it count
+            // pages of 4 KiB, is clear.
+            limit_low: size_of::<TaskStateSegment64Inner>() as u16 - 1,
             base_low: (base_addr & 0xffff) as u16,
             base_mid_low: ((base_addr >> 16) & 0xff) as u8,
-            attr: 0b1000_0000_1000_1001,
+            attr: 0b0000_0000_1000_1001,
             base_mid_high: ((base_addr >> 24) & 0xff) as u8,
             base_high: ((base_addr >> 32) & 0xffffffff) as u32,
             reserved: 0,
