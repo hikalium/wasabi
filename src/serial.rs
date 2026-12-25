@@ -44,17 +44,21 @@ impl SerialPort {
         write_io_port_u8(self.base + 4, 0x0f);
         Ok(())
     }
-    pub fn send_char(&self, c: char) {
+    pub fn send_byte(&self, b: u8) {
         while (read_io_port_u8(self.base + 5) & 0x20) == 0 {
             busy_loop_hint();
         }
-        write_io_port_u8(self.base, c as u8)
+        write_io_port_u8(self.base, b)
+    }
+    pub fn send_char(&self, c: char) {
+        let mut buf = [0u8; 4];
+        self.send_str(c.encode_utf8(&mut buf));
     }
     pub fn send_str(&self, s: &str) {
-        let mut sc = s.chars();
-        let slen = s.chars().count();
-        for _ in 0..slen {
-            self.send_char(sc.next().unwrap());
+        // Send the UTF-8 bytes as they are: a char that is not ASCII
+        // takes two or more bytes.
+        for b in s.bytes() {
+            self.send_byte(b);
         }
     }
     pub fn try_read(&self) -> Option<u8> {
@@ -91,4 +95,17 @@ fn bytes_received_in_a_row_are_all_read() {
     // Return to the normal mode
     write_io_port_u8(sp.base + 4, 0x0f);
     assert_eq!(received, [Some(b'a'), Some(b'b'), Some(b'c'), None]);
+}
+
+#[test_case]
+fn char_out_of_ascii_is_sent_as_utf8_bytes() {
+    let mut sp = SerialPort::default();
+    sp.init();
+    // In the loopback mode, the port receives the bytes that it sent.
+    write_io_port_u8(sp.base + 4, 0x1e);
+    sp.send_str("あ");
+    let received = [sp.try_read(), sp.try_read(), sp.try_read(), sp.try_read()];
+    // Return to the normal mode
+    write_io_port_u8(sp.base + 4, 0x0f);
+    assert_eq!(received, [Some(0xe3), Some(0x81), Some(0x82), None]);
 }
