@@ -221,17 +221,30 @@ fn build_dict(counts: &Counts) -> BTreeMap<String, Vec<String>> {
     dict
 }
 
-fn render_dict(dict: &BTreeMap<String, Vec<String>>, credit: &str) -> String {
+// `manuscript` is the dictionary without the words of Wiktionary. Its
+// candidates are the first ones of the same reading in `dict`.
+fn render_dict(
+    dict: &BTreeMap<String, Vec<String>>,
+    manuscript: &BTreeMap<String, Vec<String>>,
+    credit: &str,
+) -> String {
     let mut out = String::from(
         "# The IME dictionary: a reading in hiragana, a tab, and its\n\
-         # candidates separated by spaces, most frequent first. One reading\n\
-         # per line, sorted by reading.\n\
+         # candidates separated by spaces, most frequent first. The words\n\
+         # that only Wiktionary has follow one more tab. One reading per\n\
+         # line, sorted by reading.\n\
          # Generated from the manuscript by imedict (tools/imedict); do not\n\
          # edit by hand.\n",
     );
     out += credit;
     for (reading, candidates) in dict {
-        out += &format!("{reading}\t{}\n", candidates.join(" "));
+        let from_manuscript = manuscript.get(reading).map_or(0, Vec::len);
+        let (first, rest) = candidates.split_at(from_manuscript);
+        out += &format!("{reading}\t{}", first.join(" "));
+        if !rest.is_empty() {
+            out += &format!("\t{}", rest.join(" "));
+        }
+        out.push('\n');
     }
     out
 }
@@ -273,6 +286,7 @@ fn main() -> Result<()> {
     } else {
         count_words(&texts)?
     };
+    let manuscript = build_dict(&counts);
     if let Some(dump) = &args.wiktionary {
         let words = wiktionary::words(dump)?;
         println!("{} readings taken from {}", words.len(), dump.display());
@@ -291,7 +305,7 @@ fn main() -> Result<()> {
     } else {
         ""
     };
-    fs::write(&dict_txt, render_dict(&dict, credit))
+    fs::write(&dict_txt, render_dict(&dict, &manuscript, credit))
         .with_context(|| format!("writing {}", dict_txt.display()))?;
     let chars_txt = args.repo.join("third_party/unifont/chars_to_include.txt");
     let added = extend_glyph_list(&chars_txt, &texts, &dict)?;
@@ -339,6 +353,20 @@ mod tests {
         let dict = build_dict(&counts);
         assert_eq!(dict["あめ"], ["雨", "飴", "編め"]);
         assert_eq!(dict["きおく"], ["紀憶", "記憶"]);
+    }
+
+    #[test]
+    fn words_of_wiktionary_follow_one_more_tab() {
+        let mut counts = Counts::new();
+        counts.insert(("てんき".into(), "転機".into()), 2);
+        let manuscript = build_dict(&counts);
+        // A count of zero, as main() gives the words of Wiktionary.
+        counts.insert(("てんき".into(), "天機".into()), 0);
+        counts.insert(("いてん".into(), "移転".into()), 0);
+        let text = render_dict(&build_dict(&counts), &manuscript, "");
+        assert!(text.contains("\nあめ\t雨 飴\n"));
+        assert!(text.contains("\nてんき\t天気 転機\t天機\n"));
+        assert!(text.contains("\nいてん\t\t移転\n"));
     }
 
     #[test]
