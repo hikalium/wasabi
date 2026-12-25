@@ -1,8 +1,8 @@
+use crate::app::exit_current_app;
 use crate::error;
 use crate::print;
 use crate::result::Result;
 use crate::x86::is_user_range;
-use crate::x86::leave_user_mode;
 use crate::x86::AppExit;
 use core::slice;
 use core::str;
@@ -29,7 +29,7 @@ fn user_slice<'a>(ptr: u64, len: u64) -> Result<&'a [u8]> {
 }
 
 fn sys_exit(args: &[u64; 5]) -> ! {
-    leave_user_mode(AppExit::Exited(args[0] as i64))
+    exit_current_app(AppExit::Exited(args[0] as i64))
 }
 
 /// Prints the string of args[1] bytes at args[0].
