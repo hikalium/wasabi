@@ -1,5 +1,5 @@
-//! Runs the OS in QEMU and lets a test wait for what it prints to its
-//! serial port.
+//! Runs the OS in QEMU and lets a test use it from the outside: write
+//! to its serial port and wait for what it prints there.
 //!
 //! The OS is started with `cargo run`, the same way as by hand, so
 //! scripts/launch_qemu.sh decides how QEMU runs. That script connects
@@ -26,8 +26,12 @@ pub type Result<T> = std::result::Result<T, String>;
 const FIRST_LINE: &str = "Booting WasabiOS...";
 /// How long the build, the firmware and the boot of the OS may take.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(120);
+/// The OS has booted when it has printed nothing for this long.
+const BOOT_SILENCE: Duration = Duration::from_secs(2);
 /// How long expect() waits for the text.
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The OS takes one byte from the serial port every 20 ms.
+const SERIAL_INTERVAL: Duration = Duration::from_millis(50);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Ctrl-A and then x in its standard input tells QEMU to quit.
 const QUIT_QEMU: &[u8] = b"\x01x";
@@ -37,6 +41,7 @@ const QUIT_QEMU: &[u8] = b"\x01x";
 #[derive(Default)]
 struct Output {
     bytes: Vec<u8>,
+    last_change: Option<Instant>,
     /// QEMU has closed its output, which it does when it quits.
     closed: bool,
 }
@@ -57,7 +62,7 @@ impl Output {
 pub struct Os {
     /// `cargo run`, which runs QEMU.
     qemu: Child,
-    /// The standard input of QEMU.
+    /// The standard input of QEMU: the way into the serial port.
     serial: ChildStdin,
     output: Arc<Mutex<Output>>,
     /// How much of the output expect() has gone through.
@@ -65,7 +70,7 @@ pub struct Os {
 }
 
 impl Os {
-    /// Starts the OS and waits until it prints its first line.
+    /// Starts the OS and waits until it has booted.
     pub fn boot() -> Result<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         // This program runs under cargo too, with the toolchain that
@@ -94,6 +99,7 @@ impl Os {
                     return;
                 }
                 output.bytes.extend(&buf[..n]);
+                output.last_change = Some(Instant::now());
                 // Show the output of the OS in the log of the test.
                 let _ = std::io::stdout().write_all(&buf[..n]);
                 let _ = std::io::stdout().flush();
@@ -106,7 +112,30 @@ impl Os {
             checked: 0,
         };
         os.expect_within(FIRST_LINE, BOOT_TIMEOUT)?;
+        os.wait_for_silence()?;
         Ok(os)
+    }
+    /// Waits until the OS has stopped printing: it has gone through
+    /// its boot and waits for input now.
+    fn wait_for_silence(&self) -> Result<()> {
+        let deadline = Instant::now() + BOOT_TIMEOUT;
+        loop {
+            let output = self.output.lock().unwrap();
+            if output.closed {
+                return Err("QEMU has quit during the boot".to_string());
+            }
+            if output
+                .last_change
+                .is_some_and(|t| t.elapsed() >= BOOT_SILENCE)
+            {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("the OS does not stop printing".to_string());
+            }
+            drop(output);
+            sleep(POLL_INTERVAL);
+        }
     }
     /// Waits until the OS prints `text`. Only what comes after the
     /// text of the last expect() counts, so a text that the OS prints
@@ -131,6 +160,17 @@ impl Os {
             drop(output);
             sleep(POLL_INTERVAL);
         }
+    }
+    /// Sends `text` to the serial port of the OS, byte by byte.
+    pub fn send_to_serial(&mut self, text: &str) -> Result<()> {
+        for b in text.bytes() {
+            self.serial
+                .write_all(&[b])
+                .and_then(|()| self.serial.flush())
+                .map_err(|e| format!("serial: {e}"))?;
+            sleep(SERIAL_INTERVAL);
+        }
+        Ok(())
     }
 }
 
