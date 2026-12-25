@@ -2667,10 +2667,7 @@ impl StatusStageTrb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::executor::no_op_waker;
-    use core::pin::pin;
-    use core::task::Context;
-    use core::task::Poll;
+    use crate::executor::block_on;
 
     fn transfer_event_for(trb_addr: u64) -> GenericTrbEntry {
         let mut e = GenericTrbEntry::default();
@@ -2684,34 +2681,31 @@ mod tests {
     #[test_case]
     fn one_poll_of_the_event_ring_hands_over_all_the_events_in_it() {
         const TRBS: [u64; 3] = [0x1000, 0x2000, 0x3000];
-        let mut ring = EventRing::new().expect("no memory");
-        // Stands for the ERDP register of the xHC.
-        let mut erdp = 0u64;
-        ring.set_erdp(&mut erdp);
-        // The xHC has written three events before the task that polls
-        // the ring gets its turn.
-        for (i, trb_addr) in TRBS.iter().enumerate() {
-            // SAFETY: The ring stays where it is.
-            unsafe { ring.ring.get_unchecked_mut() }
-                .write(i, transfer_event_for(*trb_addr))
-                .expect("the ring has room");
-        }
-        let ring = Mutex::new(ring);
-        let waiters = TRBS.map(|t| EventFuture::new_for_trb(&ring, t));
-        let waker = no_op_waker();
-        let mut ctx = Context::from_waker(&waker);
-        let polled = pin!(ring.lock().poll()).poll(&mut ctx);
-        assert_eq!(polled, Poll::Ready(Ok(())));
-        // Every waiter has its event now, the last one too.
-        for (waiter, trb_addr) in waiters.into_iter().zip(TRBS) {
-            let event = match pin!(waiter).poll(&mut ctx) {
-                Poll::Ready(Ok(event)) => event,
-                _ => panic!("no event for the TRB at {trb_addr:#x}"),
-            };
-            assert_eq!(event.data(), trb_addr);
-        }
-        // The xHC has been told that all three are done.
-        let last = ring.lock().ring.as_ref().trb.as_ptr() as u64 + 2 * 16;
-        assert_eq!(erdp, last);
+        let result = block_on(async {
+            let mut ring = EventRing::new()?;
+            // Stands for the ERDP register of the xHC.
+            let mut erdp = 0u64;
+            ring.set_erdp(&mut erdp);
+            // The xHC has written three events before the task that
+            // polls the ring gets its turn.
+            for (i, trb_addr) in TRBS.iter().enumerate() {
+                // SAFETY: The ring stays where it is.
+                unsafe { ring.ring.get_unchecked_mut() }
+                    .write(i, transfer_event_for(*trb_addr))?;
+            }
+            let last_event = ring.ring.as_ref().trb.as_ptr() as u64 + 2 * 16;
+            let ring = Mutex::new(ring);
+            let waiters = TRBS.map(|t| EventFuture::new_for_trb(&ring, t));
+            ring.lock().poll().await?;
+            // Every waiter has its event now, the last one too.
+            for (waiter, trb_addr) in waiters.iter().zip(TRBS) {
+                let event = waiter.wait_on.trbs.lock().pop_front();
+                assert_eq!(event.map(|e| e.data()), Some(trb_addr));
+            }
+            // The xHC has been told that all three are done.
+            assert_eq!(erdp, last_event);
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
     }
 }
