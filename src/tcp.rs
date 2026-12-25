@@ -943,6 +943,102 @@ mod tests {
         assert_eq!(sock.state(), TcpSocketState::Listen);
     }
 
+    // An address and a port that are not the peer's.
+    const OTHER_IP: IpV4Addr = IpV4Addr::new([10, 0, 2, 3]);
+    const OTHER_PORT: u16 = 54321;
+
+    #[test_case]
+    fn handle_rx_ignores_others_during_the_handshake() {
+        let sock = TcpSocket::new_server(23);
+        let syn = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            5000,
+            None,
+            true,
+            false,
+            &[],
+        );
+        let synack = sock
+            .handle_rx(&syn, OUR_MAC, OUR_IP, Duration::ZERO)
+            .unwrap();
+        let our_seq_plus_1 = parse_reply(&synack).seq_num().wrapping_add(1);
+        // The ACK that would finish the handshake, but sent from another
+        // address or another port.
+        for (ip, port) in [(OTHER_IP, 12345), (PEER_IP, OTHER_PORT)] {
+            let ack = build_client_segment(
+                PEER_MAC,
+                ip,
+                port,
+                OUR_MAC,
+                OUR_IP,
+                23,
+                5001,
+                Some(our_seq_plus_1),
+                false,
+                false,
+                &[],
+            );
+            assert!(sock
+                .handle_rx(&ack, OUR_MAC, OUR_IP, Duration::ZERO)
+                .is_none());
+            assert_eq!(sock.state(), TcpSocketState::SynReceived);
+        }
+    }
+
+    #[test_case]
+    fn handle_rx_ignores_data_from_others() {
+        let (sock, client_seq) = established_socket();
+        for (ip, port) in [(OTHER_IP, 12345), (PEER_IP, OTHER_PORT)] {
+            let seg = build_client_segment(
+                PEER_MAC,
+                ip,
+                port,
+                OUR_MAC,
+                OUR_IP,
+                23,
+                client_seq,
+                Some(0),
+                false,
+                false,
+                b"reboot\n",
+            );
+            // No ACK goes out, and no byte reaches the reader.
+            assert!(sock
+                .handle_rx(&seg, OUR_MAC, OUR_IP, Duration::ZERO)
+                .is_none());
+            assert!(sock.pop_rx_byte().is_none());
+        }
+    }
+
+    #[test_case]
+    fn handle_rx_ignores_rst_from_others() {
+        let (sock, client_seq) = established_socket();
+        for (ip, port) in [(OTHER_IP, 12345), (PEER_IP, OTHER_PORT)] {
+            let mut rst = build_client_segment(
+                PEER_MAC,
+                ip,
+                port,
+                OUR_MAC,
+                OUR_IP,
+                23,
+                client_seq,
+                Some(0),
+                false,
+                false,
+                &[],
+            );
+            let flags_off = size_of::<IpV4Packet>() + 13;
+            rst[flags_off] = 1 << 2; // RST only
+            sock.handle_rx(&rst, OUR_MAC, OUR_IP, Duration::ZERO);
+            assert_eq!(sock.state(), TcpSocketState::Established);
+        }
+    }
+
     #[test_case]
     fn handle_rx_fin_to_lastack_then_close() {
         let (sock, client_seq) = established_socket();
