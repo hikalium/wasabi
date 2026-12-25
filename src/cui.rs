@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use crate::acpi::RebootParams;
+use crate::app::AppTask;
 use crate::app::LoadedApp;
 use crate::elf::Elf64Header;
 use crate::error;
@@ -41,8 +42,10 @@ use crate::tablet::set_debug_mouse;
 use crate::warn;
 use crate::x86::AppExit;
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::future::Future;
 use core::mem::swap;
 use core::pin::Pin;
@@ -576,17 +579,34 @@ pub fn run_cmd_readelf(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+// Starts the file as an app. The app runs as a task of its own, and
+// the foreground job that this leaves waits until that task ends: the
+// prompt comes back then.
 fn run_app(file: &[u8]) -> Result<()> {
     let app = LoadedApp::load(file)?;
     let (start, end) = app.image_range();
     info!("app: loaded at {start:#X}..{end:#X}");
     info!("app: starting in ring 3 at {:#X}", app.entry());
-    match app.run()? {
-        AppExit::Exception(n) => {
-            println!("app: stopped by the exception {n}")
+    let task = AppTask::new(app)?;
+    let is_done = Rc::new(Cell::new(false));
+    let is_done_in_task = is_done.clone();
+    spawn_global(async move {
+        let exit = task.await;
+        is_done_in_task.set(true);
+        match exit? {
+            AppExit::Exception(n) => {
+                println!("app: stopped by the exception {n}")
+            }
+            AppExit::Exited(code) => println!("app: exited with {code}"),
         }
-        AppExit::Exited(code) => println!("app: exited with {code}"),
-    }
+        Ok(())
+    });
+    run_in_foreground(async move {
+        while !is_done.get() {
+            yield_execution().await;
+        }
+        Ok(())
+    });
     Ok(())
 }
 
