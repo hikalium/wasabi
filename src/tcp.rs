@@ -1717,6 +1717,32 @@ mod tests {
     }
 
     #[test_case]
+    fn handle_rx_ignores_syn_ack_from_others() {
+        let (sock, syn) = connect_client();
+        // A SYN+ACK that acknowledges our SYN, but sent from another
+        // address or another port than the server we connected to.
+        for (ip, port) in [(OTHER_IP, SERVER_PORT), (PEER_IP, OTHER_PORT)] {
+            let synack = build_client_segment(
+                PEER_MAC,
+                ip,
+                port,
+                OUR_MAC,
+                OUR_IP,
+                CLIENT_PORT,
+                9000,
+                Some(syn.seq_num().wrapping_add(1)),
+                true,
+                false,
+                &[],
+            );
+            assert!(sock
+                .handle_rx(&synack, OUR_MAC, OUR_IP, Duration::ZERO)
+                .is_none());
+            assert_eq!(sock.state(), TcpSocketState::SynSent);
+        }
+    }
+
+    #[test_case]
     fn handle_rx_rst_in_syn_sent_returns_to_closed() {
         let (sock, syn) = connect_client();
         let mut rst =
