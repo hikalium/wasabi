@@ -685,6 +685,19 @@ mod tests {
         assert_eq!(app.run(), Ok(AppExit::Exited(0)));
     }
     #[test_case]
+    fn memory_of_an_app_is_used_again_for_the_next_app() {
+        let file = find_root_file("hello0").expect("hello0 is there");
+        let app = LoadedApp::load(file.data()).expect("load failed");
+        let first = app.image_range();
+        assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+        drop(app);
+        for _ in 0..3 {
+            let app = LoadedApp::load(file.data()).expect("load failed");
+            assert_eq!(app.image_range(), first);
+            assert_eq!(app.run(), Ok(AppExit::Exited(0)));
+        }
+    }
+    #[test_case]
     fn app_task_runs_an_app_to_its_end() {
         let file = find_root_file("retcode").expect("retcode is there");
         let app = LoadedApp::load(file.data()).expect("load failed");
