@@ -84,6 +84,7 @@ impl Header {
     fn provide(&mut self, size: usize, align: usize) -> Option<*mut u8> {
         let size = max(round_up_to_nearest_pow2(size).ok()?, HEADER_SIZE);
         let align = max(align, HEADER_SIZE);
+        self.merge_free_chunks_after();
         if self.is_allocated() || !self.can_provide(size, align) {
             None
         } else {
@@ -127,6 +128,32 @@ impl Header {
             self.size -= size_used;
             self.next_header = Some(header_for_allocated);
             Some(allocated_addr as *mut u8)
+        }
+    }
+    /// Makes one chunk of this free chunk and the free chunks that
+    /// come right after it in memory.
+    ///
+    /// dealloc() only marks a chunk as free, so a chunk that was cut
+    /// off for an allocation would stay cut off: too small for the
+    /// same allocation again, since provide() needs room for the
+    /// headers and the alignment on top of the size. Merged with the
+    /// chunks next to it, the memory is as large as before it was cut.
+    fn merge_free_chunks_after(&mut self) {
+        if self.is_allocated() {
+            return;
+        }
+        while let Some(next) = self.next_header.take() {
+            let next_addr = next.as_ref() as *const Header as usize;
+            if next.is_allocated() || next_addr != self.end_addr() {
+                self.next_header = Some(next);
+                return;
+            }
+            // The memory of `next`, its header included, becomes a
+            // part of this chunk. Leak the Box, since a Header is
+            // not to be dropped.
+            let next = Box::leak(next);
+            self.size += next.size;
+            self.next_header = next.next_header.take();
         }
     }
 }
@@ -238,6 +265,60 @@ mod test {
                 Layout::from_size_align(0, 8).expect("Failed to create Layout"),
             )
             .is_err());
+    }
+
+    /// Makes an allocator with `size` bytes of free memory, to see
+    /// what an allocator does when its memory runs short. The global
+    /// one has too much memory to try that.
+    fn allocator_with_free_memory(size: usize) -> &'static FirstFitAllocator {
+        let layout = Layout::from_size_align(size, 4096).unwrap();
+        let start = ALLOCATOR.alloc_with_options(layout).unwrap();
+        let mut header = unsafe { Header::new_from_addr(start as usize) };
+        header.size = size;
+        Box::leak(Box::new(FirstFitAllocator {
+            first_header: RefCell::new(Some(header)),
+        }))
+    }
+
+    #[test_case]
+    fn freed_memory_is_allocated_again() {
+        let allocator = allocator_with_free_memory(64 * 1024);
+        // More than a half of the memory, so the second allocation
+        // fails unless the first one has gone back to the free chunk.
+        let layout = Layout::from_size_align(32 * 1024, 4096).unwrap();
+        let first = allocator.alloc_with_options(layout).unwrap();
+        unsafe { allocator.dealloc(first, layout) }
+        for _ in 0..100 {
+            let p = allocator.alloc_with_options(layout);
+            assert_eq!(p, Ok(first));
+            unsafe { allocator.dealloc(first, layout) }
+        }
+    }
+
+    #[test_case]
+    fn chunks_freed_behind_a_used_chunk_are_merged() {
+        let allocator = allocator_with_free_memory(64 * 1024);
+        let small = Layout::from_size_align(4096, 32).unwrap();
+        let mut pointers = [null_mut::<u8>(); 8];
+        for p in pointers.iter_mut() {
+            *p = allocator.alloc_with_options(small).unwrap();
+        }
+        // This one stays allocated between the first free chunk and
+        // the eight chunks, so they cannot go back to the first free
+        // chunk when they are freed.
+        let used = Layout::from_size_align(32, 32).unwrap();
+        allocator.alloc_with_options(used).unwrap();
+        for p in pointers {
+            unsafe { allocator.dealloc(p, small) }
+        }
+        // Less than a half of the memory is left before the used
+        // chunk, and each of the freed chunks is much smaller than
+        // this. Only all of them together can hold it.
+        let large = Layout::from_size_align(32 * 1024, 32).unwrap();
+        let p = allocator.alloc_with_options(large).unwrap();
+        let range = pointers[7] as usize..pointers[0] as usize + small.size();
+        assert!(range.contains(&(p as usize)));
+        assert!(range.contains(&(p as usize + large.size() - 1)));
     }
 
     #[test_case]
