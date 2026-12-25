@@ -313,6 +313,7 @@ impl TcpSocket {
                 }
                 inner.state = TcpSocketState::Established;
                 inner.last_seq_to_ack = in_tcp.seq_num();
+                inner.last_tx_at = None;
                 return None;
             }
             TcpSocketState::Established => {
@@ -380,6 +381,11 @@ impl TcpSocket {
         }
 
         inner.last_seq_to_ack = seq_to_ack;
+        if send_syn || send_fin {
+            // The peer has to acknowledge our SYN or FIN. `poll_tx`
+            // sends it again while the ACK does not come.
+            inner.last_tx_at = Some(now);
+        }
         let peer_mac = inner.peer_mac;
         let peer_ip = inner.peer_ip;
         let peer_port = inner.peer_port;
@@ -415,7 +421,42 @@ impl TcpSocket {
         now: Duration,
     ) -> Option<Vec<u8>> {
         let mut inner = self.inner.lock();
-        if inner.state != TcpSocketState::Established {
+        let state = inner.state;
+        if state == TcpSocketState::SynReceived
+            || state == TcpSocketState::LastAck
+        {
+            // Our SYN+ACK or FIN+ACK waits for the ACK of the peer.
+            // Either of the two may have been lost, so the same
+            // segment is sent again each time the RTO has passed
+            // (RFC 9293 §3.10.8). A SYN and a FIN take one sequence
+            // number each: it is the one before `my_next_seq`.
+            let since =
+                inner.last_tx_at.map_or(TCP_RTO, |t| now.saturating_sub(t));
+            if since < TCP_RTO {
+                return None;
+            }
+            inner.last_tx_at = Some(now);
+            let seq = inner.my_next_seq.wrapping_sub(1);
+            let seq_to_ack = inner.last_seq_to_ack;
+            let peer_mac = inner.peer_mac;
+            let peer_ip = inner.peer_ip;
+            let peer_port = inner.peer_port;
+            drop(inner);
+            return Some(build_segment(
+                our_mac,
+                peer_mac,
+                our_ip,
+                peer_ip,
+                self.listen_port,
+                peer_port,
+                seq,
+                Some(seq_to_ack),
+                state == TcpSocketState::SynReceived,
+                state == TcpSocketState::LastAck,
+                &[],
+            ));
+        }
+        if state != TcpSocketState::Established {
             return None;
         }
 
@@ -1075,6 +1116,110 @@ mod tests {
             .unwrap();
         let r2 = parse_reply(&next);
         assert_eq!(r2.seq_num(), r.seq_num().wrapping_add(1));
+    }
+
+    #[test_case]
+    fn poll_tx_sends_the_syn_ack_again_until_it_is_acked() {
+        let sock = TcpSocket::new_server(23);
+        let syn = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            5000,
+            None,
+            true,
+            false,
+            &[],
+        );
+        let syn_ack = sock
+            .handle_rx(&syn, OUR_MAC, OUR_IP, Duration::ZERO)
+            .unwrap();
+        let first = parse_reply(&syn_ack);
+        // Nothing is sent before the RTO has passed.
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(100))
+            .is_none());
+        // Then the same SYN+ACK goes out again, and the next one is
+        // due one more RTO later.
+        let again = sock.poll_tx(OUR_MAC, OUR_IP, TCP_RTO).unwrap();
+        let again = parse_reply(&again);
+        assert!(again.is_syn() && again.is_ack());
+        assert_eq!(again.seq_num(), first.seq_num());
+        assert_eq!(again.ack_num(), first.ack_num());
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(600))
+            .is_none());
+        assert_eq!(sock.state(), TcpSocketState::SynReceived);
+        // The ACK of the client still completes the handshake.
+        let ack = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            5001,
+            Some(first.seq_num().wrapping_add(1)),
+            false,
+            false,
+            &[],
+        );
+        sock.handle_rx(&ack, OUR_MAC, OUR_IP, Duration::from_millis(700));
+        assert_eq!(sock.state(), TcpSocketState::Established);
+    }
+
+    #[test_case]
+    fn poll_tx_sends_the_fin_again_until_it_is_acked() {
+        let (sock, client_seq) = established_socket();
+        let fin = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            client_seq,
+            Some(0),
+            false,
+            true,
+            &[],
+        );
+        let fin_ack = sock
+            .handle_rx(&fin, OUR_MAC, OUR_IP, Duration::ZERO)
+            .unwrap();
+        let first = parse_reply(&fin_ack);
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(100))
+            .is_none());
+        let again = sock.poll_tx(OUR_MAC, OUR_IP, TCP_RTO).unwrap();
+        let again = parse_reply(&again);
+        assert!(again.is_fin() && again.is_ack());
+        assert_eq!(again.seq_num(), first.seq_num());
+        assert_eq!(again.ack_num(), first.ack_num());
+        assert_eq!(sock.state(), TcpSocketState::LastAck);
+        // The ACK of our FIN ends the connection, and with it the
+        // sending.
+        let ack = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            client_seq.wrapping_add(1),
+            Some(first.seq_num().wrapping_add(1)),
+            false,
+            false,
+            &[],
+        );
+        sock.handle_rx(&ack, OUR_MAC, OUR_IP, Duration::from_millis(600));
+        assert_eq!(sock.state(), TcpSocketState::Listen);
+        assert!(sock
+            .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(1100))
+            .is_none());
     }
 
     #[test_case]
