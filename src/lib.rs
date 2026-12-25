@@ -26,6 +26,7 @@ pub mod range;
 pub mod result;
 pub mod serial;
 pub mod slice;
+pub mod stack;
 pub mod tablet;
 pub mod uefi;
 pub mod usb;
@@ -42,6 +43,8 @@ fn efi_main(
     image_handle: uefi::EfiHandle,
     efi_system_table: &uefi::EfiSystemTable,
 ) {
-    init::init_basic_runtime(image_handle, efi_system_table);
-    run_unit_tests()
+    stack::run_on_os_stack(|| {
+        init::init_basic_runtime(image_handle, efi_system_table);
+        run_unit_tests()
+    })
 }
