@@ -61,10 +61,9 @@ impl SerialPort {
         if read_io_port_u8(self.base + 5) & 0x01 == 0 {
             None
         } else {
-            let c = read_io_port_u8(self.base);
-            // Enable FIFO, clear them, with 14-byte threshold
-            write_io_port_u8(self.base + 2, 0xC7);
-            Some(c)
+            // Read one byte and keep the rest in the FIFO
+            // for the next calls.
+            Some(read_io_port_u8(self.base))
         }
     }
 }
@@ -79,4 +78,17 @@ impl Default for SerialPort {
     fn default() -> Self {
         Self::new_for_com1()
     }
+}
+
+#[test_case]
+fn bytes_received_in_a_row_are_all_read() {
+    let mut sp = SerialPort::default();
+    sp.init();
+    // In the loopback mode, the port receives the bytes that it sent.
+    write_io_port_u8(sp.base + 4, 0x1e);
+    sp.send_str("abc");
+    let received = [sp.try_read(), sp.try_read(), sp.try_read(), sp.try_read()];
+    // Return to the normal mode
+    write_io_port_u8(sp.base + 4, 0x0f);
+    assert_eq!(received, [Some(b'a'), Some(b'b'), Some(b'c'), None]);
 }
