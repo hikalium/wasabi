@@ -49,6 +49,7 @@ pub mod range;
 pub mod result;
 pub mod serial;
 pub mod slice;
+pub mod stack;
 pub mod syscall;
 pub mod tablet;
 pub mod tcp;
@@ -68,13 +69,16 @@ fn efi_main(
     image_handle: uefi::EfiHandle,
     efi_system_table: &uefi::EfiSystemTable,
 ) {
-    fs::init_root_files(image_handle, efi_system_table);
-    ime::load_dict();
-    let memory_map = init::init_basic_runtime(image_handle, efi_system_table);
-    // The tests of the code for apps change the attributes of pages,
-    // which works only on the page table that the OS has made.
-    let _descriptor_tables = x86::init_exceptions();
-    x86::init_syscall();
-    init::init_paging(&memory_map);
-    run_unit_tests()
+    stack::run_on_os_stack(|| {
+        fs::init_root_files(image_handle, efi_system_table);
+        ime::load_dict();
+        let memory_map =
+            init::init_basic_runtime(image_handle, efi_system_table);
+        // The tests of the code for apps change the attributes of pages,
+        // which works only on the page table that the OS has made.
+        let _descriptor_tables = x86::init_exceptions();
+        x86::init_syscall();
+        init::init_paging(&memory_map);
+        run_unit_tests()
+    })
 }

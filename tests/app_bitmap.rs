@@ -28,6 +28,7 @@ use wasabi::println;
 use wasabi::qemu::exit_qemu;
 use wasabi::qemu::QemuExitCode;
 use wasabi::result::Result;
+use wasabi::stack::run_on_os_stack;
 use wasabi::uefi::EfiHandle;
 use wasabi::uefi::EfiSystemTable;
 use wasabi::x86::AppExit;
@@ -49,6 +50,11 @@ const WATCHDOG: Duration = Duration::from_secs(30);
 
 #[no_mangle]
 fn efi_main(image_handle: EfiHandle, efi_system_table: &EfiSystemTable) {
+    // This runs on the stack of the firmware, which is small.
+    run_on_os_stack(|| os_main(image_handle, efi_system_table))
+}
+
+fn os_main(image_handle: EfiHandle, efi_system_table: &EfiSystemTable) -> ! {
     // Hold the GDT/IDT for the life of the OS (see boot::setup_system docs):
     // run_system() never returns, so this named binding lives forever.
     let _descriptor_tables = setup_system(image_handle, efi_system_table);
