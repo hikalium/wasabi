@@ -14,7 +14,8 @@ pub enum InputEditResult {
 }
 
 // The kanji candidates for one reading, most likely first, separated
-// by spaces.
+// by spaces. The words of the manuscript come first. The words that
+// only Wiktionary has follow a tab, as in "今日\t京 教".
 pub type Candidates = &'static str;
 
 // Readings and their candidates, as in DICT. Readings and candidate
@@ -48,6 +49,22 @@ struct Conversion {
     // reading itself, then the reading in katakana.
     candidates: Vec<String>,
     index: usize,
+}
+
+// All the candidates of a reading, in their order.
+fn words_of(candidates: Candidates) -> impl Iterator<Item = &'static str> {
+    candidates
+        .split(['\t', ' '])
+        .filter(|word| !word.is_empty())
+}
+
+// The first candidate of a reading, if the manuscript has a word for
+// the reading. None if only Wiktionary has words for it.
+fn manuscript_word(candidates: Candidates) -> Option<&'static str> {
+    candidates
+        .split(['\t', ' '])
+        .next()
+        .filter(|word| !word.is_empty())
 }
 
 fn to_katakana(s: &str) -> String {
@@ -148,34 +165,40 @@ impl InputMethodEditor {
     // Finds the longest dictionary word that the reading begins with.
     // A phrase is a word plus whatever attaches to it, so the reading
     // after the word is kept as the suffix. Each prefix of the reading,
-    // longest first, is looked up.
+    // longest first, is looked up. With manuscript_only, the readings
+    // that only Wiktionary has words for are passed over.
     fn longest_match<'a>(
         &self,
         reading: &'a str,
+        manuscript_only: bool,
     ) -> Option<DictionaryMatch<'a>> {
         let ends = reading.char_indices().map(|(i, c)| i + c.len_utf8());
         ends.rev().find_map(|end| {
             let (word, suffix) = reading.split_at(end);
-            Some(DictionaryMatch {
-                candidates: self.lookup(word)?,
-                suffix,
-            })
+            let candidates = self.lookup(word)?;
+            if manuscript_only && manuscript_word(candidates).is_none() {
+                return None;
+            }
+            Some(DictionaryMatch { candidates, suffix })
         })
     }
     // Converts what follows the first word of a phrase: again the
     // longest dictionary word at the start, first candidate, and so on.
-    // Only words of MIN_REST_WORD_CHARS kana or more count; anything
-    // shorter is most likely a particle or an inflection (の, です,
-    // した) and is kept as typed, kana by kana.
+    // Only the words of the manuscript count here: a word chosen here
+    // cannot be changed with Space, and nothing is known about how
+    // often the words of Wiktionary are used. Only words of
+    // MIN_REST_WORD_CHARS kana or more count, too; anything shorter is
+    // most likely a particle or an inflection (の, です, した) and is
+    // kept as typed, kana by kana.
     fn convert_rest(&self, mut rest: &str) -> String {
         let mut out = String::new();
         while let Some(c) = rest.chars().next() {
-            match self.longest_match(rest) {
+            match self.longest_match(rest, true) {
                 Some(m)
                     if rest[..rest.len() - m.suffix.len()].chars().count()
                         >= MIN_REST_WORD_CHARS =>
                 {
-                    out += m.candidates.split(' ').next().unwrap_or("");
+                    out += manuscript_word(m.candidates).unwrap_or("");
                     rest = m.suffix;
                 }
                 _ => {
@@ -282,11 +305,10 @@ impl InputMethodEditor {
                 } else {
                     let reading = self.pending_string.clone();
                     let mut candidates: Vec<String> = self
-                        .longest_match(&reading)
+                        .longest_match(&reading, false)
                         .map(|m| {
                             let rest = self.convert_rest(m.suffix);
-                            m.candidates
-                                .split(' ')
+                            words_of(m.candidates)
                                 .map(|c| [c, rest.as_str()].concat())
                                 .collect()
                         })
@@ -813,11 +835,17 @@ fn dictionary_text_is_sorted_for_binary_search() {
     assert!(lines.windows(2).all(|pair| {
         pair[0].split('\t').next() < pair[1].split('\t').next()
     }));
+    // After the reading come the words of the manuscript and, after
+    // one more tab, the words that only Wiktionary has. Either list
+    // may be empty, but not both.
     assert!(lines.iter().all(|l| {
         l.split_once('\t').is_some_and(|(r, c)| {
             !r.is_empty()
-                && !c.is_empty()
-                && c.split(' ').all(|w| !w.is_empty())
+                && c.split('\t').count() <= 2
+                && words_of(c).next().is_some()
+                && c.split('\t').all(|words| {
+                    words.is_empty() || words.split(' ').all(|w| !w.is_empty())
+                })
         })
     }));
 }
@@ -853,4 +881,46 @@ fn short_words_after_the_first_stay_as_typed() {
             "{typed}"
         );
     }
+}
+
+#[test_case]
+fn words_of_wiktionary_are_candidates_of_the_first_word_only() {
+    // いてん is a reading that only Wiktionary has words for, and きょう
+    // and てんき have words of both. After the first word only the
+    // words of the manuscript are used, so よい is not cut in two by
+    // いてん and てんき becomes 天気.
+    let dict: Dictionary =
+        "いてん\t\t移点 移転\nきょう\t今日\t京 教\nてんき\t天気\t転機\n";
+    let mut ime = new_test_ime();
+    ime.dict = dict;
+    assert_eq!(
+        type_text(&mut ime, "kyouhayoitenkidesu "),
+        InputEditResult::UpdatePendingString("今日はよい天気です".to_string())
+    );
+    // The words of Wiktionary follow the words of the manuscript.
+    assert_eq!(
+        candidates_of(&ime)[..3],
+        ["今日はよい天気です", "京はよい天気です", "教はよい天気です"]
+    );
+    // The first word may be a word that only Wiktionary has.
+    let mut ime = new_test_ime();
+    ime.dict = dict;
+    for (typed, expected) in [("itennsita ", "移点した"), (" ", "移転した")]
+    {
+        assert_eq!(
+            type_text(&mut ime, typed),
+            InputEditResult::UpdatePendingString(expected.to_string()),
+            "{typed}"
+        );
+    }
+}
+
+#[test_case]
+fn a_sentence_is_converted_at_once() {
+    // The sentence that the book closes the chapter on the IME with.
+    let mut ime = new_test_ime();
+    assert_eq!(
+        type_text(&mut ime, "kyouhayoitenkidesu "),
+        InputEditResult::UpdatePendingString("今日はよい天気です".to_string())
+    );
 }
