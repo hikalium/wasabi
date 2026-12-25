@@ -1044,6 +1044,76 @@ impl TaskStateSegment64Descriptor {
 }
 const _: () = assert!(size_of::<TaskStateSegment64Descriptor>() == 16);
 
+global_asm!(
+    r#"
+// fn asm_switch_context(from: *mut u64, to: u64)
+// Stops the code that calls this, and goes on with the code that was
+// stopped with RSP = `to`. Writes RSP of the caller to `*from`, so
+// that another call can come back here.
+.global asm_switch_context
+asm_switch_context:
+    // The registers that a function must keep for its caller. The
+    // caller knows that a call may change the others.
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    // RFLAGS too: each side keeps its own flags, such as the one that
+    // says whether interrupts are enabled.
+    pushfq
+    mov [rdi], rsp
+    mov rsp, rsi
+    // The other code has pushed the same registers when it stopped.
+    popfq
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    // The address to return to is on the new stack too, so this
+    // returns to the code that was stopped.
+    ret
+"#
+);
+extern "sysv64" {
+    fn asm_switch_context(from: *mut u64, to: u64);
+}
+
+/// Prepares the stack whose top is `stack_top`, so that the first
+/// switch_context() to it starts `entry`. Returns RSP to switch to.
+///
+/// # Safety
+/// The 10 words below `stack_top` must be memory that can be written.
+pub unsafe fn new_context(
+    stack_top: u64,
+    entry: extern "sysv64" fn() -> !,
+) -> u64 {
+    // What asm_switch_context takes from the stack: RFLAGS, 6
+    // registers and the address to return to. In RFLAGS, only bit 1
+    // is set, which is always 1: interrupts are disabled, as they are
+    // while the OS runs its tasks. A function expects that RSP + 8 is
+    // a multiple of 16 when it starts, so one more word is left above.
+    let frame = [0x2, 0, 0, 0, 0, 0, 0, entry as usize as u64, 0];
+    let rsp = (stack_top & !0xf) - 8 - size_of_val(&frame) as u64;
+    unsafe { (rsp as *mut [u64; 9]).write(frame) }
+    rsp
+}
+
+/// Stops the code that runs now, and goes on with the code that was
+/// stopped with RSP = `to`: the one that new_context() has prepared,
+/// or the one that has called this before. RSP of the caller is
+/// written to `*from`. This returns when some code switches to it.
+///
+/// # Safety
+/// `to` must come from new_context() or from an earlier call of this,
+/// and nothing must have switched to it since then.
+pub unsafe fn switch_context(from: *mut u64, to: u64) {
+    unsafe { asm_switch_context(from, to) }
+}
+
 /// Why an app stopped running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppExit {
@@ -1552,3 +1622,58 @@ impl LocalApic {
     }
 }
 static BSP_LOCAL_APIC: Mutex<Option<LocalApic>> = Mutex::new(None);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use core::ptr::addr_of_mut;
+    use core::sync::atomic::AtomicU64;
+    use core::sync::atomic::Ordering;
+
+    #[test_case]
+    fn switch_context_runs_code_on_another_stack_by_turns() {
+        // Where each side is stopped
+        static mut MAIN_RSP: u64 = 0;
+        static mut SUB_RSP: u64 = 0;
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        static SUB_STACK_VAR: AtomicU64 = AtomicU64::new(0);
+        // A bit of RFLAGS that changes nothing in ring 0 here: AC
+        const RFLAGS_AC: u64 = 1 << 18;
+        fn read_rflags() -> u64 {
+            let rflags: u64;
+            unsafe { asm!("pushfq", "pop {}", out(reg) rflags) };
+            rflags
+        }
+        extern "sysv64" fn sub() -> ! {
+            // This variable lives on the stack of this function, and
+            // keeps its value while the other side runs.
+            let mut round = 0;
+            SUB_STACK_VAR.store(addr_of_mut!(round) as u64, Ordering::SeqCst);
+            // This side runs with a flag that the other side does not
+            // set. Each side keeps its own RFLAGS too.
+            let rflags = read_rflags() | RFLAGS_AC;
+            unsafe { asm!("push {}", "popfq", in(reg) rflags) };
+            loop {
+                assert_ne!(read_rflags() & RFLAGS_AC, 0);
+                round += 1;
+                COUNT.store(round, Ordering::SeqCst);
+                unsafe {
+                    switch_context(addr_of_mut!(SUB_RSP), MAIN_RSP);
+                }
+            }
+        }
+        let mut stack = vec![0u64; 4096];
+        let stack = stack.as_mut_ptr_range();
+        let (bottom, top) = (stack.start as u64, stack.end as u64);
+        unsafe { SUB_RSP = new_context(top, sub) };
+        for round in 1..=3 {
+            unsafe { switch_context(addr_of_mut!(MAIN_RSP), SUB_RSP) };
+            assert_eq!(COUNT.load(Ordering::SeqCst), round);
+            assert_eq!(read_rflags() & RFLAGS_AC, 0);
+        }
+        // sub() has run on the stack that was given to it.
+        let var = SUB_STACK_VAR.load(Ordering::SeqCst);
+        assert!((bottom..top).contains(&var));
+    }
+}
