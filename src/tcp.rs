@@ -27,6 +27,17 @@ const TCP_RTO: Duration = Duration::from_millis(500);
 // host stays out of autosuspend (default ~2s on Linux).
 const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_millis(1000);
 
+// How many segments in a row we send without an answer before we
+// take the peer for gone. Without this limit, a client that crashed
+// would keep the socket forever and nobody else could connect.
+// RFC 9293 §3.8.3 has a TCP close the connection when a segment has
+// been sent again R2 times, and asks for an R2 that comes to 100
+// seconds or more. Ours comes to a few seconds, because our one
+// socket serves nobody else in the meantime. We count segments and
+// not seconds, so that a time in which we did not run ourselves is
+// not taken for silence of the peer.
+const TCP_MAX_UNANSWERED: u32 = 5;
+
 // Conservative MSS for an Ethernet/IPv4 link without IP options:
 // 1500 (MTU) - 20 (IP) - 20 (TCP) = 1460. We don't do IP fragmentation,
 // so segments larger than this would be dropped at the NIC anyway.
@@ -166,6 +177,9 @@ struct TcpSocketInner {
     last_tx_at: Option<Duration>,
     // Updated on every rx and every tx; drives the keepalive timer.
     last_active_at: Option<Duration>,
+    // Segments that `poll_tx` has sent because an answer of the peer
+    // was due, since the peer last sent anything.
+    unanswered: u32,
 }
 
 impl TcpSocketInner {
@@ -181,6 +195,7 @@ impl TcpSocketInner {
         self.send_buffer.clear();
         self.unacked_len = 0;
         self.last_tx_at = None;
+        self.unanswered = 0;
     }
 }
 
@@ -211,6 +226,7 @@ impl TcpSocket {
                 unacked_len: 0,
                 last_tx_at: None,
                 last_active_at: None,
+                unanswered: 0,
             }),
         }
     }
@@ -285,6 +301,7 @@ impl TcpSocket {
             return None;
         }
         inner.last_active_at = Some(now);
+        inner.unanswered = 0;
 
         // RST teardown: if the peer reset us at any point, drop straight
         // back to Listen so the next SYN can be accepted. Without this
@@ -414,6 +431,19 @@ impl TcpSocket {
     /// `now` is the caller's monotonic clock — pulled from
     /// `hpet::global_timestamp` in production, an arbitrary `Duration`
     /// in unit tests.
+    /// `poll_tx` asks this before it sends a segment only because the
+    /// peer has not answered in time: a SYN, a FIN or data once more,
+    /// or a keepalive probe. The segment is counted, until the peer
+    /// has left TCP_MAX_UNANSWERED of them without an answer.
+    fn gives_up_on_the_peer(&self, inner: &mut TcpSocketInner) -> bool {
+        if inner.unanswered < TCP_MAX_UNANSWERED {
+            inner.unanswered += 1;
+            return false;
+        }
+        inner.reset_to_listen();
+        true
+    }
+
     pub fn poll_tx(
         &self,
         our_mac: EthernetAddr,
@@ -422,6 +452,9 @@ impl TcpSocket {
     ) -> Option<Vec<u8>> {
         let mut inner = self.inner.lock();
         let state = inner.state;
+        if state == TcpSocketState::Listen {
+            return None;
+        }
         if state == TcpSocketState::SynReceived
             || state == TcpSocketState::LastAck
         {
@@ -432,7 +465,7 @@ impl TcpSocket {
             // number each: it is the one before `my_next_seq`.
             let since =
                 inner.last_tx_at.map_or(TCP_RTO, |t| now.saturating_sub(t));
-            if since < TCP_RTO {
+            if since < TCP_RTO || self.gives_up_on_the_peer(&mut inner) {
                 return None;
             }
             inner.last_tx_at = Some(now);
@@ -456,9 +489,6 @@ impl TcpSocket {
                 &[],
             ));
         }
-        if state != TcpSocketState::Established {
-            return None;
-        }
 
         // Three things this tick might do, in priority order:
         //   1. retransmit unacked bytes whose RTO has elapsed
@@ -471,6 +501,9 @@ impl TcpSocket {
         let has_fresh = inner.send_buffer.len() > inner.unacked_len;
 
         let (data, seq) = if need_retransmit {
+            if self.gives_up_on_the_peer(&mut inner) {
+                return None;
+            }
             // Cap retransmit at MSS so an unbounded unacked window
             // doesn't produce an oversized Ethernet frame the NIC
             // would drop. The rest stays unacked and will be picked
@@ -504,7 +537,9 @@ impl TcpSocket {
             // already-received byte and responds with a current ACK,
             // which lands as activity and resets our timer.
             let last = inner.last_active_at.unwrap_or(Duration::ZERO);
-            if now.saturating_sub(last) < TCP_KEEPALIVE_INTERVAL {
+            if now.saturating_sub(last) < TCP_KEEPALIVE_INTERVAL
+                || self.gives_up_on_the_peer(&mut inner)
+            {
                 return None;
             }
             (Vec::new(), inner.my_next_seq.wrapping_sub(1))
@@ -1148,6 +1183,130 @@ mod tests {
         assert!(sock
             .poll_tx(OUR_MAC, OUR_IP, Duration::from_millis(1100))
             .is_none());
+    }
+
+    /// Calls `poll_tx` once every `step`, from `step * first` on,
+    /// while nothing arrives from the peer. Returns how many segments
+    /// went out before the socket gave the peer up.
+    fn sends_until_listen(sock: &TcpSocket, step: Duration, first: u32) -> u32 {
+        let mut sent = 0;
+        for i in first..100 {
+            if sock.poll_tx(OUR_MAC, OUR_IP, step * i).is_some() {
+                sent += 1;
+            }
+            if sock.state() == TcpSocketState::Listen {
+                break;
+            }
+        }
+        sent
+    }
+
+    #[test_case]
+    fn poll_tx_gives_up_a_peer_that_answers_no_keepalive() {
+        let (sock, _) = established_socket();
+        let sent = sends_until_listen(&sock, TCP_KEEPALIVE_INTERVAL, 1);
+        assert_eq!(sent, TCP_MAX_UNANSWERED);
+    }
+
+    #[test_case]
+    fn poll_tx_gives_up_data_that_is_never_acked() {
+        let (sock, _) = established_socket();
+        sock.push_tx_bytes(b"hello");
+        // The data goes out once, and then again every RTO.
+        let sent = sends_until_listen(&sock, TCP_RTO, 1);
+        assert_eq!(sent, 1 + TCP_MAX_UNANSWERED);
+    }
+
+    #[test_case]
+    fn poll_tx_counts_only_what_the_peer_leaves_unanswered() {
+        let (sock, client_seq) = established_socket();
+        let step = TCP_KEEPALIVE_INTERVAL;
+        let ack_from = |port| {
+            build_client_segment(
+                PEER_MAC,
+                PEER_IP,
+                port,
+                OUR_MAC,
+                OUR_IP,
+                23,
+                client_seq,
+                Some(0),
+                false,
+                false,
+                &[],
+            )
+        };
+        // The peer answers after three probes, and we count from zero
+        // again: three more probes do not end the connection.
+        for i in 1..=6 {
+            assert!(sock.poll_tx(OUR_MAC, OUR_IP, step * i).is_some());
+            if i == 3 {
+                sock.handle_rx(&ack_from(12345), OUR_MAC, OUR_IP, step * i);
+            }
+        }
+        // What another client sends is not an answer of the peer.
+        sock.handle_rx(&ack_from(OTHER_PORT), OUR_MAC, OUR_IP, step * 6);
+        let sent = sends_until_listen(&sock, step, 7);
+        assert_eq!(sent, TCP_MAX_UNANSWERED - 3);
+    }
+
+    #[test_case]
+    fn poll_tx_does_not_take_our_own_pause_for_silence() {
+        let (sock, _) = established_socket();
+        // We did not run for a minute, as when a command kept the CPU
+        // busy. The peer has left nothing unanswered in that time.
+        let late = Duration::from_secs(60);
+        assert!(sock.poll_tx(OUR_MAC, OUR_IP, late).is_some());
+        assert_eq!(sock.state(), TcpSocketState::Established);
+    }
+
+    #[test_case]
+    fn poll_tx_frees_a_socket_whose_handshake_was_not_completed() {
+        let sock = TcpSocket::new_server(23);
+        let syn_from = |port| {
+            build_client_segment(
+                PEER_MAC,
+                PEER_IP,
+                port,
+                OUR_MAC,
+                OUR_IP,
+                23,
+                5000,
+                None,
+                true,
+                false,
+                &[],
+            )
+        };
+        // The ACK that completes the handshake never arrives.
+        sock.handle_rx(&syn_from(12345), OUR_MAC, OUR_IP, Duration::ZERO);
+        let sent = sends_until_listen(&sock, TCP_RTO, 1);
+        assert_eq!(sent, TCP_MAX_UNANSWERED);
+        // Now another client can connect.
+        let syn = syn_from(OTHER_PORT);
+        assert!(sock.handle_rx(&syn, OUR_MAC, OUR_IP, TCP_RTO * 9).is_some());
+    }
+
+    #[test_case]
+    fn poll_tx_frees_a_socket_whose_fin_was_not_acked() {
+        let (sock, client_seq) = established_socket();
+        let fin = build_client_segment(
+            PEER_MAC,
+            PEER_IP,
+            12345,
+            OUR_MAC,
+            OUR_IP,
+            23,
+            client_seq,
+            Some(0),
+            false,
+            true,
+            &[],
+        );
+        // Our FIN goes out again and again, but no ACK comes back.
+        sock.handle_rx(&fin, OUR_MAC, OUR_IP, Duration::ZERO);
+        let sent = sends_until_listen(&sock, TCP_RTO, 1);
+        assert_eq!(sent, TCP_MAX_UNANSWERED);
     }
 
     #[test_case]
