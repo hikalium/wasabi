@@ -1,6 +1,7 @@
 //! Boots the OS in QEMU and checks, from the outside, that it works
-//! when a person uses it: this program writes to the serial port of
-//! the OS and reads what the OS prints there.
+//! when a person uses it: this program types on the keyboard of QEMU,
+//! writes to the serial port of the OS, and reads what the OS prints
+//! there.
 //!
 //! Run with `cargo run` in this directory. scripts/check.sh does so
 //! for every commit. A commit that changes what the OS does for its
@@ -14,9 +15,12 @@ use std::process::ExitCode;
 
 fn run() -> Result<()> {
     let mut os = Os::boot()?;
-    // The OS logs the bytes that come to its serial port.
-    os.send_to_serial("a")?;
-    os.expect("serial input: 0x61 = Some('a')")?;
+    // The command shell takes a command from the USB keyboard...
+    os.press_keys("uname\n")?;
+    os.expect("WasabiOS 0.1.0")?;
+    // ...and from the serial port.
+    os.send_to_serial("uname\n")?;
+    os.expect("WasabiOS 0.1.0")?;
     Ok(())
 }
 
