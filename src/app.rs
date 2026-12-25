@@ -548,6 +548,23 @@ mod tests {
         assert_eq!(run(&code), AppExit::Exited(-42));
     }
     #[test_case]
+    fn trap_flag_of_the_app_does_not_stop_the_os_in_a_system_call() {
+        // mov edx, 0 (exit); mov esi, 5
+        // pushfq; or dword ptr [rsp], 0x100 (TF); popfq; syscall
+        // SYSCALL is the instruction after which the CPU would stop.
+        // By then the OS is running, and it has no use for that.
+        #[rustfmt::skip]
+        let code = [
+            0xba, 0x00, 0x00, 0x00, 0x00,
+            0xbe, 0x05, 0x00, 0x00, 0x00,
+            0x9c,
+            0x81, 0x0c, 0x24, 0x00, 0x01, 0x00, 0x00,
+            0x9d,
+            0x0f, 0x05,
+        ];
+        assert_eq!(run(&code), AppExit::Exited(5));
+    }
+    #[test_case]
     fn system_call_returns_to_the_app_and_keeps_its_registers() {
         // mov edx, 0xffff (no such system call); syscall
         // cmp rax, -1; jne fail; cmp rdx, 0xffff; jne fail

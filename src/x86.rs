@@ -1365,6 +1365,7 @@ pub fn init_syscall() {
     // to bits 63:48, and CS from the one after that. Its RPL becomes 3
     // whatever is written here.
     let star = (KERNEL_CS as u64) << 32 | ((USER32_CS & !3) as u64) << 48;
+    const RFLAGS_TF: u64 = 1 << 8;
     const RFLAGS_IF: u64 = 1 << 9;
     const RFLAGS_DF: u64 = 1 << 10;
     const EFER_SCE: u64 = 1 << 0;
@@ -1377,8 +1378,11 @@ pub fn init_syscall() {
         // IF, no interrupt comes while the stack is being switched.
         // Without DF, the string instructions in the code of the OS
         // go forward, as the compiler expects, whatever the app has
-        // left there.
-        write_msr(msr::MSR_FMASK, RFLAGS_IF | RFLAGS_DF);
+        // left there. Without TF, the CPU does not stop the OS after
+        // each instruction with a debug exception when the app has
+        // asked for that: a privilege change alone does not clear TF
+        // ([sdm_vol3] 18.3.1.4).
+        write_msr(msr::MSR_FMASK, RFLAGS_TF | RFLAGS_IF | RFLAGS_DF);
         // SYSCALL is an undefined instruction until SCE is set.
         write_msr(msr::MSR_EFER, read_msr(msr::MSR_EFER) | EFER_SCE);
     }
