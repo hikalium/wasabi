@@ -496,6 +496,32 @@ mod tests {
         // two above.
         assert_eq!(run(&[0x0f, 0x0b]), AppExit::Exception(6));
     }
+    #[test_case]
+    fn app_is_stopped_by_an_exception_that_any_code_can_cause() {
+        // xor ecx, ecx; div ecx: a division by zero
+        assert_eq!(run(&[0x31, 0xc9, 0xf7, 0xf1]), AppExit::Exception(0));
+
+        // mov rax, 0x8000_0000_0000_0000; jmp rax: a jump to what is
+        // not an address at all. The OS must not read the bytes there
+        // when it reports the exception.
+        #[rustfmt::skip]
+        let code = [
+            0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+            0xff, 0xe0,
+        ];
+        assert_eq!(run(&code), AppExit::Exception(13));
+
+        // pushfq; or dword ptr [rsp], 0x100 (TF); popfq; nop; nop:
+        // with TF set, the CPU stops after the next instruction.
+        #[rustfmt::skip]
+        let code = [
+            0x9c,
+            0x81, 0x0c, 0x24, 0x00, 0x01, 0x00, 0x00,
+            0x9d,
+            0x90, 0x90,
+        ];
+        assert_eq!(run(&code), AppExit::Exception(1));
+    }
     // scripts/launch_qemu.sh puts the apps under app/ in the root
     // directory of the boot volume.
     #[test_case]
