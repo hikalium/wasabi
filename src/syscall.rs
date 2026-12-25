@@ -36,6 +36,11 @@ const FAILED: u64 = u64::MAX;
 /// itself could not use: otherwise the app could make the OS read
 /// the memory of the OS on its behalf.
 fn user_slice<'a>(ptr: u64, len: u64) -> Result<&'a [u8]> {
+    if len == 0 {
+        // There is no byte to read, so the pointer may be anything,
+        // also null, which a slice must not have.
+        return Ok(&[]);
+    }
     if !is_user_range(ptr, len) {
         return Err("Not in the memory of the app");
     }
