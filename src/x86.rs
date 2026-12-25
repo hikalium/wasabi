@@ -537,19 +537,42 @@ macro_rules! interrupt_entrypoint_with_ecode {
     };
 }
 
+// [sdm_vol3] Table 6-1 tells which exceptions push an error code.
+interrupt_entrypoint!(0);
+interrupt_entrypoint!(1);
 interrupt_entrypoint!(3);
+interrupt_entrypoint!(4);
+interrupt_entrypoint!(5);
 interrupt_entrypoint!(6);
+interrupt_entrypoint!(7);
 interrupt_entrypoint_with_ecode!(8);
+interrupt_entrypoint_with_ecode!(10);
+interrupt_entrypoint_with_ecode!(11);
+interrupt_entrypoint_with_ecode!(12);
 interrupt_entrypoint_with_ecode!(13);
 interrupt_entrypoint_with_ecode!(14);
+interrupt_entrypoint!(16);
+interrupt_entrypoint_with_ecode!(17);
+interrupt_entrypoint!(19);
 interrupt_entrypoint!(32);
 
 extern "sysv64" {
+    fn interrupt_entrypoint0();
+    fn interrupt_entrypoint1();
     fn interrupt_entrypoint3();
+    fn interrupt_entrypoint4();
+    fn interrupt_entrypoint5();
     fn interrupt_entrypoint6();
+    fn interrupt_entrypoint7();
     fn interrupt_entrypoint8();
+    fn interrupt_entrypoint10();
+    fn interrupt_entrypoint11();
+    fn interrupt_entrypoint12();
     fn interrupt_entrypoint13();
     fn interrupt_entrypoint14();
+    fn interrupt_entrypoint16();
+    fn interrupt_entrypoint17();
+    fn interrupt_entrypoint19();
     fn interrupt_entrypoint32();
 }
 
@@ -632,7 +655,13 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
     }
     error!("Interrupt Info: {:?}", info);
     error!("Exception {index:#04X}: ");
+    // The lowest two bits of CS are the privilege level of the code
+    // that was running. Ring 3 means that an app caused this.
+    let from_app = info.ctx.cs & 3 == 3;
     match index {
+        0 => {
+            error!("Divide Error");
+        }
         3 => {
             error!("Breakpoint");
             return;
@@ -646,10 +675,16 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
         13 => {
             error!("General Protection Fault");
             let rip = info.ctx.rip;
-            error!("Bytes @ RIP({rip:#018X}):");
-            let rip = rip as *const u8;
-            let bytes = unsafe { core::slice::from_raw_parts(rip, 16) };
-            error!("  = {bytes:02X?}");
+            // An app can jump to any address, also to one that no
+            // memory is at. Reading there would be one more fault,
+            // this time in the OS, so read only what the app itself
+            // could read.
+            if !from_app || is_user_range(rip, 16) {
+                error!("Bytes @ RIP({rip:#018X}):");
+                let rip = rip as *const u8;
+                let bytes = unsafe { core::slice::from_raw_parts(rip, 16) };
+                error!("  = {bytes:02X?}");
+            }
         }
         14 => {
             error!("Page Fault");
@@ -684,10 +719,8 @@ extern "sysv64" fn inthandler(info: &InterruptInfo, index: usize) {
             error!("Not handled");
         }
     }
-    if info.ctx.cs & 3 == 3 {
-        // The lowest two bits of CS are the privilege level of the
-        // code that was running. Ring 3 means that an app caused
-        // this, so stop the app and let the OS go on.
+    if from_app {
+        // Stop the app and let the OS go on.
         exit_current_app(AppExit::Exception(index));
     }
     panic!("fatal exception");
@@ -807,6 +840,31 @@ impl Idt {
             IdtAttr::IntGateDPL0,
             interrupt_entrypoint32,
         );
+        // The other exceptions that the code that runs can cause. An
+        // app can cause them too, for example by a division by zero.
+        // Without these entries they would end up in
+        // int_handler_unimplemented(), which stops the whole OS.
+        let others: [(usize, unsafe extern "sysv64" fn()); 11] = [
+            (0, interrupt_entrypoint0),
+            (1, interrupt_entrypoint1),
+            (4, interrupt_entrypoint4),
+            (5, interrupt_entrypoint5),
+            (7, interrupt_entrypoint7),
+            (10, interrupt_entrypoint10),
+            (11, interrupt_entrypoint11),
+            (12, interrupt_entrypoint12),
+            (16, interrupt_entrypoint16),
+            (17, interrupt_entrypoint17),
+            (19, interrupt_entrypoint19),
+        ];
+        for (index, entrypoint) in others {
+            entries[index] = IdtDescriptor::new(
+                segment_selector,
+                1,
+                IdtAttr::IntGateDPL0,
+                entrypoint,
+            );
+        }
         let limit = size_of_val(&entries) as u16;
         let entries = Box::pin(entries);
         let params = IdtrParameters {
