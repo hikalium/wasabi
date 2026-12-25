@@ -45,13 +45,19 @@ else
   echo "Could not build tools/http_test_server; starting without it"
 fi
 
-# Open the gtk window only when there is a display to show it on, so
-# headless runs (CI, check.sh over ssh) keep QEMU's default display.
-# The gtk backend is not built into the macOS (cocoa) QEMU either, so
-# macOS also falls back to the default display.
+# Open the gtk window only when there is a display to show it on.
+# Headless runs (CI, check.sh over ssh) get no window at all: left to
+# its default, the QEMU of a Linux distribution tries gtk there and
+# stops with "gtk initialization failed".
+# The gtk backend is not built into the macOS (cocoa) QEMU, so macOS
+# keeps the default display of QEMU.
 DISPLAY_OPTS=()
-if [ "$(uname)" != "Darwin" ] && [ -n "${DISPLAY}${WAYLAND_DISPLAY}" ]; then
-  DISPLAY_OPTS=(-display gtk,grab-on-hover=on)
+if [ "$(uname)" != "Darwin" ]; then
+  if [ -n "${DISPLAY}${WAYLAND_DISPLAY}" ]; then
+    DISPLAY_OPTS=(-display gtk,grab-on-hover=on)
+  else
+    DISPLAY_OPTS=(-display none)
+  fi
 fi
 
 # The -qmp line below lets the tests that use the mouse tell QEMU to
