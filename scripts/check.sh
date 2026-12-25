@@ -28,4 +28,6 @@ rm -rf mnt
 
 cargo build
 rm -rf mnt && cargo test
+# Boot the OS itself and use it from the outside, as a person would.
+(cd tools/boot_test && cargo test --quiet && cargo run --quiet)
 echo "## This looks OK ;)"
