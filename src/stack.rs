@@ -6,6 +6,7 @@
 //! code that prints take hundreds of KiB in the debug build. So the
 //! OS has a stack in its own image and moves to it first of all.
 
+use crate::x86::PAGE_SIZE;
 use core::arch::asm;
 use core::mem::size_of;
 use core::ops::Range;
@@ -14,17 +15,32 @@ use core::ptr::addr_of_mut;
 
 pub const OS_STACK_SIZE: usize = 1024 * 1024;
 
-#[repr(align(4096))]
-struct OsStack([u64; OS_STACK_SIZE / size_of::<u64>()]);
+#[repr(C, align(4096))]
+struct OsStack {
+    // init_paging() makes this page impossible to access. A stack
+    // that grows past its bottom gets a page fault there, before it
+    // overwrites what lies below.
+    guard_page: [u8; PAGE_SIZE],
+    stack: [u64; OS_STACK_SIZE / size_of::<u64>()],
+}
 
 // All zero at first, so the words that are still zero show how much
 // of the stack has never been used.
-static mut OS_STACK: OsStack = OsStack([0; OS_STACK_SIZE / size_of::<u64>()]);
+static mut OS_STACK: OsStack = OsStack {
+    guard_page: [0; PAGE_SIZE],
+    stack: [0; OS_STACK_SIZE / size_of::<u64>()],
+};
 
 /// The addresses that the stack of the OS takes.
 pub fn os_stack_range() -> Range<u64> {
-    let bottom = unsafe { addr_of!(OS_STACK) } as u64;
+    let bottom = unsafe { addr_of!(OS_STACK.stack) } as u64;
     bottom..bottom + OS_STACK_SIZE as u64
+}
+
+/// The addresses of the page just below the stack of the OS.
+pub fn os_stack_guard_page() -> Range<u64> {
+    let bottom = unsafe { addr_of!(OS_STACK.guard_page) } as u64;
+    bottom..bottom + PAGE_SIZE as u64
 }
 
 /// Moves to the stack of the OS and calls `f` there. This does not
@@ -59,8 +75,8 @@ pub fn run_on_os_stack<F: FnOnce()>(f: F) -> ! {
 pub fn os_stack_used() -> usize {
     // SAFETY: This only reads. A word that changes while it is read
     // is in the used part either way.
-    let stack = unsafe { &*addr_of!(OS_STACK) };
-    let unused = stack.0.iter().take_while(|word| **word == 0).count();
+    let stack = unsafe { &*addr_of!(OS_STACK.stack) };
+    let unused = stack.iter().take_while(|word| **word == 0).count();
     OS_STACK_SIZE - unused * size_of::<u64>()
 }
 
@@ -74,4 +90,5 @@ fn tests_run_on_the_stack_of_the_os() {
     assert!(used as u64 >= stack.end - rsp, "used = {used}");
     // The lowest word is still zero: the stack has not been used up.
     assert!(used < OS_STACK_SIZE, "used = {used}");
+    assert_eq!(os_stack_guard_page().end, stack.start);
 }
