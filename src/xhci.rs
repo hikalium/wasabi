@@ -1156,16 +1156,16 @@ impl Controller {
         ep_ring.push(setup_trb.into())?;
         let data_trb_addr = ep_ring.push(data_trb.into())?;
         let status_trb_addr = ep_ring.push(status_trb.into())?;
+        // Both events can be in the ring by the time this task runs
+        // again, and an event that no task waits for is thrown away.
+        // So start to wait for both before the xHC is told to go.
+        let data_future =
+            EventFuture::new_for_trb(&self.primary_event_ring, data_trb_addr);
+        let status_future =
+            EventFuture::new_for_trb(&self.primary_event_ring, status_trb_addr);
         let waiter = async {
-            let rem = EventFuture::new_for_trb(
-                &self.primary_event_ring,
-                data_trb_addr,
-            )
-            .await?
-            .transfer_result_ok()?;
-            EventFuture::new_for_trb(&self.primary_event_ring, status_trb_addr)
-                .await?
-                .transfer_result_ok()?;
+            let rem = data_future.await?.transfer_result_ok()?;
+            status_future.await?.transfer_result_ok()?;
             if buf.len() < rem {
                 Err("rem transfer size is larger than buf len")
             } else {
@@ -1535,8 +1535,14 @@ impl EventRing {
         }
         Ok(Some(e))
     }
+    /// Hands over every event that is in the ring now to the tasks
+    /// that wait for them.
+    ///
+    /// [xhci] 4.9.4 Event Ring Management: software processes the
+    /// Event TRBs until it finds one whose Cycle bit does not match,
+    /// which means that the ring is empty.
     async fn poll(&mut self) -> Result<()> {
-        if let Some(e) = self.pop()? {
+        while let Some(e) = self.pop()? {
             let mut consumed = false;
             for w in &self.wait_list {
                 if let Some(w) = w.upgrade() {
@@ -2655,5 +2661,57 @@ impl StatusStageTrb {
                 | GenericTrbEntry::CTRL_BIT_DATA_DIR_IN
                 | GenericTrbEntry::CTRL_BIT_INTERRUPT_ON_COMPLETION,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executor::no_op_waker;
+    use core::pin::pin;
+    use core::task::Context;
+    use core::task::Poll;
+
+    fn transfer_event_for(trb_addr: u64) -> GenericTrbEntry {
+        let mut e = GenericTrbEntry::default();
+        e.set_trb_type(TrbType::TransferEvent);
+        e.data.write(trb_addr);
+        // The Cycle bit of an event that the xHC has written matches
+        // the state that an EventRing starts with.
+        e.set_cycle_state(true);
+        e
+    }
+    #[test_case]
+    fn one_poll_of_the_event_ring_hands_over_all_the_events_in_it() {
+        const TRBS: [u64; 3] = [0x1000, 0x2000, 0x3000];
+        let mut ring = EventRing::new().expect("no memory");
+        // Stands for the ERDP register of the xHC.
+        let mut erdp = 0u64;
+        ring.set_erdp(&mut erdp);
+        // The xHC has written three events before the task that polls
+        // the ring gets its turn.
+        for (i, trb_addr) in TRBS.iter().enumerate() {
+            // SAFETY: The ring stays where it is.
+            unsafe { ring.ring.get_unchecked_mut() }
+                .write(i, transfer_event_for(*trb_addr))
+                .expect("the ring has room");
+        }
+        let ring = Mutex::new(ring);
+        let waiters = TRBS.map(|t| EventFuture::new_for_trb(&ring, t));
+        let waker = no_op_waker();
+        let mut ctx = Context::from_waker(&waker);
+        let polled = pin!(ring.lock().poll()).poll(&mut ctx);
+        assert_eq!(polled, Poll::Ready(Ok(())));
+        // Every waiter has its event now, the last one too.
+        for (waiter, trb_addr) in waiters.into_iter().zip(TRBS) {
+            let event = match pin!(waiter).poll(&mut ctx) {
+                Poll::Ready(Ok(event)) => event,
+                _ => panic!("no event for the TRB at {trb_addr:#x}"),
+            };
+            assert_eq!(event.data(), trb_addr);
+        }
+        // The xHC has been told that all three are done.
+        let last = ring.lock().ring.as_ref().trb.as_ptr() as u64 + 2 * 16;
+        assert_eq!(erdp, last);
     }
 }
