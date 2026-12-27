@@ -1959,15 +1959,12 @@ impl GenericTrbEntry {
             Err("CompletionCode was not Success")
         }
     }
-    /// Returns if the transfer itself succeeded regardress the actual bytes
-    /// transferred. ( = allowing TRB_CC_SHORT_PACKET and
-    /// TRB_CC_BABBLE_DETECTED)
+    /// Returns if the transfer itself succeeded regardless of the actual
+    /// bytes transferred. ( = allowing TRB_CC_SHORT_PACKET)
     fn is_completion_code_transfer_ok(&self) -> bool {
         matches!(
             self.completion_code(),
-            Self::TRB_CC_SUCCESS
-                | Self::TRB_CC_SHORT_PACKET
-                | Self::TRB_CC_BABBLE_DETECTED
+            Self::TRB_CC_SUCCESS | Self::TRB_CC_SHORT_PACKET
         )
     }
     /// returns remaining transfer length (diff against requested transfer
@@ -2172,6 +2169,26 @@ mod event_trb_tests {
         let transfer =
             event(TrbType::TransferEvent, GenericTrbEntry::TRB_CC_SUCCESS);
         assert!(transfer.cmd_result_ok().is_err());
+    }
+    #[test_case]
+    fn transfer_result_follows_completion_code() {
+        // A short packet is how a device ends a transfer early
+        for code in [
+            GenericTrbEntry::TRB_CC_SUCCESS,
+            GenericTrbEntry::TRB_CC_SHORT_PACKET,
+        ] {
+            let trb = event(TrbType::TransferEvent, code);
+            assert_eq!(trb.transfer_result_ok(), Ok(0));
+        }
+        // [xhci_1_2] 4.10.2.4: the xHC halts the endpoint on a Babble
+        // Detected Error, and the data over the size of the TD is lost
+        for code in [
+            GenericTrbEntry::TRB_CC_BABBLE_DETECTED,
+            GenericTrbEntry::TRB_CC_STALL_ERROR,
+        ] {
+            let trb = event(TrbType::TransferEvent, code);
+            assert!(trb.transfer_result_ok().is_err());
+        }
     }
 }
 // Following From<*Trb> impls are safe
