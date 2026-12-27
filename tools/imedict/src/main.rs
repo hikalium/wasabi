@@ -9,8 +9,11 @@
 //!
 //! With `--wiktionary <dump>`, the words of the Japanese Wiktionary
 //! (`jawiktionary-latest-pages-articles.xml.bz2`) are added as well;
-//! they come after the manuscript's words in each candidate list, since
-//! nothing is known about how often they are used. See `wiktionary.rs`.
+//! see `wiktionary.rs`. They come after the manuscript's words in each
+//! candidate list, ordered by how many articles of the Japanese
+//! Wikipedia use them: `--wikipedia <dump>` names its dump
+//! (`jawiki-latest-pages-articles.xml.bz2`), which `wikipedia.rs`
+//! counts them in. Words that only a few articles use are left out.
 //!
 //! Writes `src/ime_dict.txt` in the wasabi repository and appends every
 //! kanji and katakana seen to `third_party/unifont/chars_to_include.txt`
@@ -21,9 +24,11 @@
 
 mod dump;
 mod glyphs;
+mod wikipedia;
 mod wiktionary;
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -49,6 +54,10 @@ struct Args {
     /// words from
     #[argh(option)]
     wiktionary: Option<PathBuf>,
+    /// a jawiki pages-articles dump (.xml or .xml.bz2) to order the
+    /// words of --wiktionary with
+    #[argh(option)]
+    wikipedia: Option<PathBuf>,
     /// the Unifont Japanese BDF (.bdf or .bdf.gz) to cut glyphs.txt
     /// from; downloaded to this path if missing
     #[argh(option)]
@@ -71,6 +80,10 @@ const SEED: &[(&str, &[&str])] = &[
 ];
 
 const GLYPH_CHARS_PER_LINE: usize = 32;
+
+/// A word of Wiktionary is left out of the dictionary when fewer
+/// articles of Wikipedia than this use it.
+const MIN_ARTICLES: u32 = 300;
 
 // IPADIC token details:
 // 品詞,細分類1,細分類2,細分類3,活用型,活用形,原形,読み,発音
@@ -222,6 +235,31 @@ fn build_dict(counts: &Counts) -> BTreeMap<String, Vec<String>> {
     dict
 }
 
+// Adds the words of Wiktionary after the candidates that `dict` has for
+// their readings: the word that the most articles use first, and words
+// that as many articles use in the order of their character codes.
+fn add_words_by_articles(
+    dict: &mut BTreeMap<String, Vec<String>>,
+    words: &[(String, String)],
+    articles: &HashMap<String, u32>,
+) {
+    let mut ordered: Vec<_> = words
+        .iter()
+        .map(|(reading, surface)| {
+            let count = articles.get(surface).copied().unwrap_or(0);
+            (Reverse(count), reading, surface)
+        })
+        .filter(|(Reverse(count), _, _)| *count >= MIN_ARTICLES)
+        .collect();
+    ordered.sort();
+    for (_, reading, surface) in ordered {
+        let candidates = dict.entry(reading.clone()).or_default();
+        if !candidates.contains(surface) {
+            candidates.push(surface.clone());
+        }
+    }
+}
+
 // `manuscript` is the dictionary without the words of Wiktionary. Its
 // candidates are the first ones of the same reading in `dict`.
 fn render_dict(
@@ -282,31 +320,35 @@ fn extend_glyph_list(
 fn main() -> Result<()> {
     let args: Args = argh::from_env();
     let texts = read_texts(&args.inputs)?;
-    let mut counts = if texts.is_empty() {
+    let counts = if texts.is_empty() {
         Counts::new()
     } else {
         count_words(&texts)?
     };
     let manuscript = build_dict(&counts);
+    let mut dict = manuscript.clone();
+    let mut credit = String::new();
     if let Some(dump) = &args.wiktionary {
-        let words = wiktionary::words(dump)?;
+        let mut words = wiktionary::words(dump)?;
         println!("{} readings taken from {}", words.len(), dump.display());
-        // A count of zero puts them after every word of the manuscript.
-        for (reading, surface) in words {
-            if is_word(&surface) {
-                counts.entry((reading, surface)).or_insert(0);
-            }
-        }
+        words.retain(|(_, surface)| is_word(surface));
+        let wikipedia = args
+            .wikipedia
+            .as_ref()
+            .context("--wiktionary needs --wikipedia to order its words")?;
+        let surfaces = words.iter().map(|(_, surface)| surface.as_str());
+        let articles = wikipedia::count_articles(wikipedia, surfaces)?;
+        println!(
+            "{} words counted in {}",
+            articles.len(),
+            wikipedia.display()
+        );
+        add_words_by_articles(&mut dict, &words, &articles);
+        // The words of Wiktionary come with its license.
+        credit = format!("{}{}", wiktionary::CREDIT, wikipedia::CREDIT);
     }
-    let dict = build_dict(&counts);
     let dict_txt = args.repo.join("src/ime_dict.txt");
-    // The words of Wiktionary come with its license.
-    let credit = if args.wiktionary.is_some() {
-        wiktionary::CREDIT
-    } else {
-        ""
-    };
-    fs::write(&dict_txt, render_dict(&dict, &manuscript, credit))
+    fs::write(&dict_txt, render_dict(&dict, &manuscript, &credit))
         .with_context(|| format!("writing {}", dict_txt.display()))?;
     let chars_txt = args.repo.join("third_party/unifont/chars_to_include.txt");
     let added = extend_glyph_list(&chars_txt, &texts, &dict)?;
@@ -361,13 +403,43 @@ mod tests {
         let mut counts = Counts::new();
         counts.insert(("てんき".into(), "転機".into()), 2);
         let manuscript = build_dict(&counts);
-        // A count of zero, as main() gives the words of Wiktionary.
-        counts.insert(("てんき".into(), "天機".into()), 0);
-        counts.insert(("いてん".into(), "移転".into()), 0);
-        let text = render_dict(&build_dict(&counts), &manuscript, "");
+        let mut dict = manuscript.clone();
+        let words = [
+            ("いてん".to_string(), "移転".to_string()),
+            ("てんき".to_string(), "天機".to_string()),
+            ("てんき".to_string(), "転機".to_string()),
+        ];
+        let articles = HashMap::from([
+            ("移転".to_string(), MIN_ARTICLES),
+            ("天機".to_string(), MIN_ARTICLES),
+            ("転機".to_string(), MIN_ARTICLES),
+        ]);
+        add_words_by_articles(&mut dict, &words, &articles);
+        let text = render_dict(&dict, &manuscript, "");
         assert!(text.contains("\nあめ\t雨 飴\n"));
         assert!(text.contains("\nてんき\t天気 転機\t天機\n"));
         assert!(text.contains("\nいてん\t\t移転\n"));
+    }
+
+    #[test]
+    fn words_of_wiktionary_are_ordered_by_articles() {
+        let words = [
+            ("とうきょう".to_string(), "唐鏡".to_string()),
+            ("とうきょう".to_string(), "東京".to_string()),
+            ("とうきょう".to_string(), "東亰".to_string()),
+            ("とうきょう".to_string(), "東經".to_string()),
+        ];
+        // As many articles use 唐鏡 as 東亰, so the two are in the order
+        // of their character codes. Too few articles use 東經.
+        let articles = HashMap::from([
+            ("唐鏡".to_string(), MIN_ARTICLES),
+            ("東京".to_string(), MIN_ARTICLES + 1),
+            ("東亰".to_string(), MIN_ARTICLES),
+            ("東經".to_string(), MIN_ARTICLES - 1),
+        ]);
+        let mut dict = BTreeMap::new();
+        add_words_by_articles(&mut dict, &words, &articles);
+        assert_eq!(dict["とうきょう"], ["東京", "唐鏡", "東亰"]);
     }
 
     #[test]

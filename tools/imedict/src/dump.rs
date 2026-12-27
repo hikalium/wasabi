@@ -2,7 +2,8 @@
 //!
 //! The dump is one large XML file. It is read line by line, straight
 //! from the compressed file, and only the title, the namespace and the
-//! text of each page are picked up.
+//! text of each page are picked up. A redirect is not an article: its
+//! text is only the title of another page.
 
 use std::fs::File;
 use std::io::BufRead;
@@ -51,6 +52,8 @@ pub fn for_each_article(
             title = unescape(rest.trim_end_matches("</title>"));
         } else if tag.starts_with("<ns>") {
             is_article = tag == "<ns>0</ns>";
+        } else if tag.starts_with("<redirect") {
+            is_article = false;
         } else if tag.starts_with("<text") && !tag.ends_with("/>") {
             let Some(start) = tag.find('>') else { continue };
             let body = &tag[start + 1..];
@@ -89,7 +92,10 @@ mod tests {
                    <page>\n<title>D</title>\n<ns>0</ns>\n\
                    <text bytes=\"0\" />\n</page>\n\
                    <page>\n<title>E</title>\n<ns>0</ns>\n\
-                   <text bytes=\"6\">&lt;br&gt;</text>\n</page>\n";
+                   <text bytes=\"6\">&lt;br&gt;</text>\n</page>\n\
+                   <page>\n<title>F</title>\n<ns>0</ns>\n\
+                   <redirect title=\"E\" />\n\
+                   <text bytes=\"14\">#REDIRECT [[E]]</text>\n</page>\n";
         fs::write(&path, xml).unwrap();
         let mut articles = Vec::new();
         for_each_article(&path, |title, text| {
