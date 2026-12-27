@@ -944,3 +944,29 @@ fn a_sentence_is_converted_at_once() {
         )
     );
 }
+
+#[test_case]
+fn words_of_wiktionary_are_ordered_by_use() {
+    // Far more articles of Wikipedia use 東京 than 唐鏡, so the
+    // dictionary has 東京 first and leaves 唐鏡 out.
+    let mut ime = new_test_ime();
+    assert_eq!(
+        type_text(&mut ime, "toukyou "),
+        InputEditResult::UpdatePendingString("東京".to_string())
+    );
+    assert_eq!(candidates_of(&ime), ["東京", "とうきょう", "トウキョウ"]);
+    // The candidates of the sentence that the book closes the chapter
+    // on the IME with. No word of the dictionary is read きょうはい,
+    // and 教派 follows the word of SEED.
+    let mut ime = new_test_ime();
+    type_text(&mut ime, "kyouhaiitenkidesune ");
+    assert_eq!(
+        candidates_of(&ime),
+        [
+            "今日はいい天気ですね",
+            "教派いい天気ですね",
+            "きょうはいいてんきですね",
+            "キョウハイイテンキデスネ"
+        ]
+    );
+}
